@@ -59,6 +59,13 @@ final class PolarBatchStore {
         }
     }
 
+    func activeSession(for deviceID: String) -> String? {
+        queue.sync {
+            guard let active, active["deviceId"] == deviceID else { return nil }
+            return active["sessionId"]
+        }
+    }
+
     func end(sessionID: String) throws {
         try queue.sync {
             guard active?["sessionId"] == sessionID else { return }
@@ -111,18 +118,7 @@ final class PolarBatchStore {
         let handle = try FileHandle(forUpdating: fileURL(sessionID))
         do {
             let end = try handle.seekToEnd()
-            var cursor = end
-            var completeEnd: UInt64 = 0
-            while cursor > 0 {
-                let start = cursor - min(cursor, UInt64(chunkSize))
-                try handle.seek(toOffset: start)
-                let bytes = try handle.read(upToCount: Int(cursor - start)) ?? Data()
-                if let newline = bytes.lastIndex(of: 0x0A) {
-                    completeEnd = start + UInt64(newline - bytes.startIndex) + 1
-                    break
-                }
-                cursor = start
-            }
+            let completeEnd = try completeOffset(handle, end: end)
             if completeEnd < end { try handle.truncate(atOffset: completeEnd) }
             try handle.seek(toOffset: completeEnd)
             writer = handle
@@ -130,6 +126,33 @@ final class PolarBatchStore {
         } catch {
             try? handle.close()
             throw error
+        }
+    }
+
+    private func completeOffset(_ handle: FileHandle, end: UInt64) throws -> UInt64 {
+        var cursor = end
+        while cursor > 0 {
+            let start = cursor - min(cursor, UInt64(chunkSize))
+            try handle.seek(toOffset: start)
+            let bytes = try handle.read(upToCount: Int(cursor - start)) ?? Data()
+            if let newline = bytes.lastIndex(of: 0x0A) {
+                return start + UInt64(newline - bytes.startIndex) + 1
+            }
+            cursor = start
+        }
+        return 0
+    }
+
+    func state(sessionID: String) throws -> [String: Any] {
+        try queue.sync {
+            let url = try fileURL(sessionID)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let end = try handle.seekToEnd()
+            return [
+                "endOffset": String(try completeOffset(handle, end: end)),
+                "active": active?["sessionId"] == url.deletingPathExtension().lastPathComponent
+            ]
         }
     }
 
@@ -188,6 +211,24 @@ class PolarRecordingStorage: NSObject {
         respond(resolver, rejecter) {
             try PolarBatchStore.shared.remove(sessionID: sessionID)
             return nil
+        }
+    }
+
+    @objc(state:resolver:rejecter:)
+    func state(_ sessionID: String, resolver: RCTPromiseResolveBlock, rejecter: RCTPromiseRejectBlock) {
+        respond(resolver, rejecter) { try PolarBatchStore.shared.state(sessionID: sessionID) }
+    }
+
+    @objc(finish:resolver:rejecter:)
+    func finish(_ deviceID: String, resolver: @escaping RCTPromiseResolveBlock,
+                rejecter: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            do {
+                try PolarBluetoothRecovery.finishRecording(deviceID)
+                resolver(nil)
+            } catch {
+                rejecter("POLAR_RECORDING", error.localizedDescription, error)
+            }
         }
     }
 

@@ -154,5 +154,7 @@ export {
   endPolarRecording,
   deletePolarRecording,
   readPolarRecording,
+  getPolarRecordingState,
+  finishPolarRecording,
 } from './recordingStorage';
 export type { PolarRecordedBatch, PolarRecordingPage } from './recordingStorage';

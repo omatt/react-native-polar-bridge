@@ -125,6 +125,7 @@ class AccStreamManager {
         isAccStreaming = false
         accTask?.cancel()
         accTask = nil
+        accBufferQueue.sync {} // Finish writes queued by the cancelled task.
         stopAccFlushTimer()
         flushAccBuffer()
     }

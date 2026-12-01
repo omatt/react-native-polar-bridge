@@ -130,6 +130,7 @@ class PpgStreamManager {
         isPpgStreaming = false
         ppgTask?.cancel()
         ppgTask = nil
+        ppgBufferQueue.sync {} // Finish writes queued by the cancelled task.
         stopPpgFlushTimer()
         flushPpgBuffer()
     }

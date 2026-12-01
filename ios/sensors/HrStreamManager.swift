@@ -121,6 +121,7 @@ class HrStreamManager {
         isHrStreaming = false
         hrTask?.cancel()
         hrTask = nil
+        hrBufferQueue.sync {} // Finish writes queued by the cancelled task.
         stopHrFlushTimer()
         flushHrBuffer()
     }

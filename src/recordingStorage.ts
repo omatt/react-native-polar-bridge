@@ -13,6 +13,8 @@ export interface PolarRecordingPage {
 interface RecordingStorage {
   begin(deviceId: string): Promise<string>;
   end(sessionId: string): Promise<void>;
+  state(sessionId: string): Promise<{ endOffset: string; active: boolean }>;
+  finish(deviceId: string): Promise<void>;
   remove(sessionId: string): Promise<void>;
   read(sessionId: string, offset: string, limit: number): Promise<PolarRecordingPage>;
 }
@@ -43,4 +45,13 @@ export async function readPolarRecording(
   limit = 50
 ) {
   return storage().read(sessionId, offset, limit);
+}
+
+
+export async function getPolarRecordingState(sessionId: string) {
+  return storage().state(sessionId);
+}
+
+export async function finishPolarRecording(deviceId: string) {
+  return storage().finish(deviceId);
 }

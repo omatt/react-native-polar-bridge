@@ -442,6 +442,12 @@ extension PolarBridge: PolarBleApiDeviceInfoObserver {
 /// Process-wide Polar owner created by the host before React Native starts.
 @objc(PolarBluetoothRecovery)
 public final class PolarBluetoothRecovery: NSObject {
+    static func finishRecording(_ deviceID: String) throws {
+        PolarStreamRuntime.launchRuntime?.disconnect(deviceID)
+        if let id = PolarBatchStore.shared.activeSession(for: deviceID) {
+            try PolarBatchStore.shared.end(sessionID: id)
+        }
+    }
     @objc public static func start() {
         guard PolarStreamRuntime.launchRuntime == nil else { return }
         PolarStreamRuntime.launchRuntime = PolarStreamRuntime(

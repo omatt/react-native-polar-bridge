@@ -311,6 +311,162 @@ getDiskSpace(connectedDeviceId).then((diskSpace: DiskSpace) =>{
 });
 ```
 
+## iOS Bluetooth state restoration
+
+This feature is available in builds of the bridge that export
+`PolarBridgeStartBluetoothRecovery`. On an eligible Bluetooth wake, iOS can
+relaunch the host app in the background. The bridge initializes one shared Polar
+SDK instance with a stable restoration identifier, reloads the active recording
+and requested streams, and restarts each stream when its Polar SDK feature is
+ready. Native code can save new batches before React Native has listeners.
+[Apple's Bluetooth relaunch rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules)
+
+### Configure the iOS app target
+
+1. In Xcode under **Signing & Capabilities → Background Modes**, enable **Uses
+   Bluetooth LE accessories**. This adds `bluetooth-central` to
+   `UIBackgroundModes` in the app target's Info.plist. Keep any existing
+   background modes. Set `NSBluetoothAlwaysUsageDescription` to explain why
+   your app connects to the sensor.
+2. Run `npx pod-install` and rebuild the iOS app with the recovery-enabled
+   bridge.
+3. Call `PolarBridgeStartBluetoothRecovery()` once on the main thread at the
+   beginning of the host app's `didFinishLaunchingWithOptions`. Place it
+   before starting React Native or calling the inherited launch method that
+   starts React Native.
+
+#### Swift AppDelegate
+
+Add this declaration to the **app target's** Objective-C bridging header. If
+the target needs a bridging header, set **Objective-C Bridging Header**
+(`SWIFT_OBJC_BRIDGING_HEADER`) in its build settings to the header's path.
+
+```objc
+void PolarBridgeStartBluetoothRecovery(void);
+```
+
+Add the call as the first line of your existing Swift launch method, before
+the React Native factory or bridge setup.
+
+```swift
+func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+) -> Bool {
+    PolarBridgeStartBluetoothRecovery()
+
+    // Keep your existing React Native startup and return value here.
+    return true
+}
+```
+
+If your app delegate subclasses `RCTAppDelegate`, keep its existing
+`override` and `super.application(...)` call.
+
+#### Objective-C or Objective-C++ AppDelegate
+
+Put the declaration above `@implementation AppDelegate`. The C linkage guard
+supports both `AppDelegate.m` and `AppDelegate.mm`.
+
+```objc
+#ifdef __cplusplus
+extern "C"
+#endif
+void PolarBridgeStartBluetoothRecovery(void);
+```
+
+Add the call at the beginning of your existing launch method. For an
+`RCTAppDelegate` subclass, the launch method can look like this.
+
+```objc
+- (BOOL)application:(UIApplication *)application
+    didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
+{
+  PolarBridgeStartBluetoothRecovery();
+  // Keep your existing AppDelegate configuration here.
+  return [super application:application didFinishLaunchingWithOptions:launchOptions];
+}
+```
+
+### Start recording and replay saved batches
+
+With recovery enabled, the usual `fetch*Data` calls start or reuse a native
+recording. Repeated start requests for the same stream are idempotent. Call
+`beginPolarRecording` explicitly when you need the session ID before streaming,
+for example to associate it with an upload queue. It reuses the active session
+for the same device. The bridge supports one active recording session at a time.
+
+```ts
+import {
+  beginPolarRecording,
+  connectToDevice,
+  fetchHrData,
+} from 'react-native-polar-bridge';
+
+await connectToDevice(deviceId);
+const sessionId = await beginPolarRecording(deviceId);
+// Save sessionId in your app's durable storage before starting the streams.
+fetchHrData(deviceId);
+```
+
+On relaunch, native recovery uses the saved requests. React Native can
+reattach its usual live listeners and read the recordings using the saved
+session ID. Each batch contains an event name and its sample payloads. Treat
+`nextOffset` as an opaque string and use the last durably processed offset
+when reading again.
+
+```ts
+import {readPolarRecording} from 'react-native-polar-bridge';
+
+let offset = (await loadSavedOffset(sessionId)) ?? '0';
+
+for (;;) {
+  const page = await readPolarRecording(sessionId, offset, 50);
+  if (page.batches.length === 0) break;
+
+  // Implement this in your app. Durably save the page under a stable key
+  // (sessionId, offset) before advancing your checkpoint.
+  await saveBatchesOnce(sessionId, offset, page.batches);
+  await saveOffset(sessionId, page.nextOffset);
+  offset = page.nextOffset;
+}
+```
+
+For CSV or uploads, use the saved batches as the single source for persisted
+sensor rows. Live events can update the UI or trigger a read. For upload
+retries, keep each saved range until the server acknowledges it. Use a stable
+upload ID with a server that supports idempotent requests.
+
+Subscribe to `PolarRecordingError` on `polarEmitter` to surface write failures.
+Use the corresponding `dispose*Stream` method to stop an individual stream.
+Call `await finishPolarRecording(deviceId)` to disconnect and close the
+recording before a final read. Closed sessions remain readable by ID.
+`getPolarRecordingState(sessionId)` returns the complete-batch end offset and
+whether the session is active. Call `deletePolarRecording(sessionId)` when
+the closed recording is no longer needed.
+
+### Verify restoration on a physical iPhone
+
+1. Open the installed app from the Home Screen with the debugger detached.
+   Connect a Polar sensor, start streaming, and note the process ID and session
+   ID in the Mac's Console.app device logs. Look for `Polar recording: wrote`.
+2. On the iPhone, enable **Settings → Developer → Fast App Termination**, if
+   available. Return to the Home Screen with the sensor powered on and in
+   range. Leave the app in the background while you watch the device logs.
+   [Apple DTS guidance on Fast App Termination](https://developer.apple.com/forums/thread/840468)
+3. A successful run shows a **new process ID**, followed by
+   `Polar recovery: loaded`, `Polar recovery: restarting`, and
+   `Polar recording: wrote` for the **same session ID** before you reopen
+   the app. A continuing stream with the original process ID verifies
+   background streaming. Turn off Fast App Termination when finished.
+
+A user swipe from the app switcher exercises force-quit behavior, which has
+separate iOS relaunch rules. Restoration can also leave sample gaps while the
+phone receives no data. If you need samples across a Bluetooth outage, use
+sensor-side recording where supported and sync those samples after reconnecting.
+[Apple's Bluetooth relaunch rules](https://developer.apple.com/documentation/technotes/tn3115-bluetooth-state-restoration-app-relaunch-rules) ·
+[Polar's offline recording documentation](https://github.com/polarofficial/polar-ble-sdk/blob/master/documentation/SdkOfflineRecordingExplained.md)
+
 ## Contributing
 
 See the [contributing guide](CONTRIBUTING.md) to learn how to contribute to the repository and the development workflow.

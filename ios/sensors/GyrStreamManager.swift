@@ -125,6 +125,7 @@ class GyrStreamManager {
         isGyrStreaming = false
         gyrTask?.cancel()
         gyrTask = nil
+        gyrBufferQueue.sync {} // Finish writes queued by the cancelled task.
         stopGyrFlushTimer()
         flushGyrBuffer()
     }
