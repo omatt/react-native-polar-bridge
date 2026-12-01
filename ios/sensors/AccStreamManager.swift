@@ -4,7 +4,7 @@ import React
 
 class AccStreamManager {
 
-    private weak var bridge: PolarBridge?
+    weak var bridge: PolarBridge?
     private var api: PolarBleApi?
 
     private var accTask: Task<Void, Never>?
@@ -16,14 +16,15 @@ class AccStreamManager {
 
     private let SENSOR_BUFFER_MS: TimeInterval = 10_000
 
-    init(api: PolarBleApi?, bridge: PolarBridge) {
+    init(api: PolarBleApi?, bridge: PolarBridge? = nil) {
         self.api = api
         self.bridge = bridge
     }
 
     // MARK: - Public
 
-    func fetchAccData(_ deviceId: String, bufferMs: NSNumber?) {
+    func fetchAccData(_ deviceId: String, bufferMs: NSNumber?, recordingDeviceID: String? = nil,
+                          resume: Bool = false) {
         NSLog("AccStreamManager: Fetch ACC Data called on: \(deviceId) bufferMs: \(String(describing: bufferMs))")
 
         let resolvedBufferMs: TimeInterval
@@ -39,10 +40,8 @@ class AccStreamManager {
         }
 
         if isAccStreaming {
+            if recordingDeviceID != nil { return }
             disposeAccStream()
-            stopAccFlushTimer()
-            flushAccBuffer()
-            isAccStreaming = false
 
             bridge?.sendEvent(
                 withName: PolarEvent.PolarAccComplete.rawValue,
@@ -58,13 +57,21 @@ class AccStreamManager {
             guard let self = self else { return }
 
             do {
+                if resume {
+                    // A restored link can still have the previous process's measurement active.
+                    do { try await api.stopStreaming(deviceId, type: .acc) }
+                    catch { NSLog("Polar recovery: stop previous Acc measurement: %@", error.localizedDescription) }
+                }
+                try Task.checkCancellation()
                 let settings = try await api.requestStreamSettings(deviceId, feature: .acc)
+                try Task.checkCancellation()
                 let stream = api.startAccStreaming(deviceId, settings: settings)
 
                 for try await accData in stream {
                     if Task.isCancelled { break }
 
                     self.accBufferQueue.async {
+                        var events: [[String: Any]] = []
                         for sample in accData {
                             var event: [String: Any] = [:]
                             event["accX"] = sample.x
@@ -72,11 +79,22 @@ class AccStreamManager {
                             event["accZ"] = sample.z
                             event["accTimestamp"] = Double(sample.timeStamp)
 
-                            self.accBuffer.append(event)
+                            events.append(event)
                         }
+                        do {
+                            try PolarBatchStore.shared.append(deviceID: recordingDeviceID ?? deviceId,
+                                event: .PolarAccData, samples: events)
+                        } catch {
+                            DispatchQueue.main.async {
+                                self.bridge?.sendEvent(withName: PolarEvent.PolarRecordingError.rawValue,
+                                    body: ["deviceId": deviceId, "error": error.localizedDescription])
+                            }
+                        }
+                        self.accBuffer.append(contentsOf: events)
                     }
                 }
 
+                guard !Task.isCancelled else { return }
                 self.stopAccFlushTimer()
                 self.flushAccBuffer()
                 self.isAccStreaming = false
@@ -88,6 +106,7 @@ class AccStreamManager {
 
                 self.accTask = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 self.stopAccFlushTimer()
                 self.flushAccBuffer()
                 self.isAccStreaming = false
@@ -106,6 +125,8 @@ class AccStreamManager {
         isAccStreaming = false
         accTask?.cancel()
         accTask = nil
+        stopAccFlushTimer()
+        flushAccBuffer()
     }
 
     // MARK: - Buffer

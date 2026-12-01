@@ -4,7 +4,7 @@ import React
 
 class HrStreamManager {
 
-    private weak var bridge: PolarBridge?
+    weak var bridge: PolarBridge?
     private var api: PolarBleApi?
 
     private var hrTask: Task<Void, Never>?
@@ -16,14 +16,15 @@ class HrStreamManager {
 
     private let SENSOR_BUFFER_MS: TimeInterval = 10_000
 
-    init(api: PolarBleApi?, bridge: PolarBridge) {
+    init(api: PolarBleApi?, bridge: PolarBridge? = nil) {
         self.api = api
         self.bridge = bridge
     }
 
     // MARK: - Public API
 
-    func fetchHrData(_ deviceId: String, bufferMs: NSNumber?) {
+    func fetchHrData(_ deviceId: String, bufferMs: NSNumber?, recordingDeviceID: String? = nil,
+                          resume: Bool = false) {
         NSLog("HrStreamManager: Fetch HR Data called on: \(deviceId) bufferMs: \(String(describing: bufferMs))")
 
         let resolvedBufferMs: TimeInterval
@@ -40,10 +41,8 @@ class HrStreamManager {
 
         // Stop if already running
         if isHrStreaming {
+            if recordingDeviceID != nil { return }
             disposeHrStream()
-            stopHrFlushTimer()
-            flushHrBuffer()
-            isHrStreaming = false
 
             bridge?.sendEvent(
                 withName: PolarEvent.PolarHrComplete.rawValue,
@@ -65,6 +64,7 @@ class HrStreamManager {
                     if Task.isCancelled { break }
 
                     self.hrBufferQueue.async {
+                        var events: [[String: Any]] = []
                         for sample in hrData {
                             NSLog("PolarBridge HR bpm: \(sample.hr), \(Date().formatted(.iso8601))")
                             var event: [String: Any] = [:]
@@ -75,11 +75,22 @@ class HrStreamManager {
                             event["contactStatusSupported"] = sample.contactStatusSupported
                             event["timestamp"] = Date().timeIntervalSince1970 * 1000
 
-                            self.hrBuffer.append(event)
+                            events.append(event)
                         }
+                        do {
+                            try PolarBatchStore.shared.append(deviceID: recordingDeviceID ?? deviceId,
+                                event: .PolarHrData, samples: events)
+                        } catch {
+                            DispatchQueue.main.async {
+                                self.bridge?.sendEvent(withName: PolarEvent.PolarRecordingError.rawValue,
+                                    body: ["deviceId": deviceId, "error": error.localizedDescription])
+                            }
+                        }
+                        self.hrBuffer.append(contentsOf: events)
                     }
                 }
 
+                guard !Task.isCancelled else { return }
                 self.stopHrFlushTimer()
                 self.flushHrBuffer()
                 self.isHrStreaming = false
@@ -91,6 +102,7 @@ class HrStreamManager {
 
                 self.hrTask = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 self.stopHrFlushTimer()
                 self.flushHrBuffer()
                 self.isHrStreaming = false
@@ -109,6 +121,8 @@ class HrStreamManager {
         isHrStreaming = false
         hrTask?.cancel()
         hrTask = nil
+        stopHrFlushTimer()
+        flushHrBuffer()
     }
 
     // MARK: - Buffer

@@ -148,3 +148,11 @@ export const OfflineRecordingTriggerMode = Object.freeze({
   TRIGGER_SYSTEM_START: 1,
   TRIGGER_EXERCISE_START: 2,
 });
+
+export {
+  beginPolarRecording,
+  endPolarRecording,
+  deletePolarRecording,
+  readPolarRecording,
+} from './recordingStorage';
+export type { PolarRecordedBatch, PolarRecordingPage } from './recordingStorage';

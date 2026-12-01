@@ -4,7 +4,7 @@ import React
 
 class PpgStreamManager {
 
-    private weak var bridge: PolarBridge?
+    weak var bridge: PolarBridge?
     private var api: PolarBleApi?
 
     private var ppgTask: Task<Void, Never>?
@@ -16,14 +16,15 @@ class PpgStreamManager {
 
     private let SENSOR_BUFFER_MS: TimeInterval = 10_000
 
-    init(api: PolarBleApi?, bridge: PolarBridge) {
+    init(api: PolarBleApi?, bridge: PolarBridge? = nil) {
         self.api = api
         self.bridge = bridge
     }
 
     // MARK: - Public
 
-    func fetchPpgData(_ deviceId: String, bufferMs: NSNumber?) {
+    func fetchPpgData(_ deviceId: String, bufferMs: NSNumber?, recordingDeviceID: String? = nil,
+                          resume: Bool = false) {
         NSLog("PpgStreamManager: Fetch PPG Data called on: \(deviceId) bufferMs: \(String(describing: bufferMs))")
 
         let resolvedBufferMs: TimeInterval
@@ -38,18 +39,11 @@ class PpgStreamManager {
             return
         }
 
-        guard let bridge = bridge else {
-            NSLog("PpgStreamManager: bridge is nil")
-            return
-        }
-
         if isPpgStreaming {
+            if recordingDeviceID != nil { return }
             disposePpgStream()
-            stopPpgFlushTimer()
-            flushPpgBuffer()
-            isPpgStreaming = false
 
-            bridge.sendEvent(
+            bridge?.sendEvent(
                 withName: PolarEvent.PolarPpgComplete.rawValue,
                 body: ["message": "PPG Stream stopped"]
             )
@@ -63,7 +57,14 @@ class PpgStreamManager {
             guard let self = self else { return }
 
             do {
+                if resume {
+                    // A restored link can still have the previous process's measurement active.
+                    do { try await api.stopStreaming(deviceId, type: .ppg) }
+                    catch { NSLog("Polar recovery: stop previous Ppg measurement: %@", error.localizedDescription) }
+                }
+                try Task.checkCancellation()
                 let settings = try await api.requestStreamSettings(deviceId, feature: .ppg)
+                try Task.checkCancellation()
                 let stream = api.startPpgStreaming(deviceId, settings: settings)
 
                 for try await ppgData in stream {
@@ -71,6 +72,7 @@ class PpgStreamManager {
 
                     if ppgData.type == PpgDataType.ppg3_ambient1 {
                         self.ppgBufferQueue.async {
+                            var events: [[String: Any]] = []
                             for sample in ppgData.samples {
                                 var event: [String: Any] = [:]
 
@@ -81,12 +83,23 @@ class PpgStreamManager {
 
                                 event["ppgTimestamp"] = Double(sample.timeStamp)
 
-                                self.ppgBuffer.append(event)
+                                events.append(event)
                             }
+                            do {
+                                try PolarBatchStore.shared.append(deviceID: recordingDeviceID ?? deviceId,
+                                    event: .PolarPpgData, samples: events)
+                            } catch {
+                                DispatchQueue.main.async {
+                                    self.bridge?.sendEvent(withName: PolarEvent.PolarRecordingError.rawValue,
+                                        body: ["deviceId": deviceId, "error": error.localizedDescription])
+                                }
+                            }
+                            self.ppgBuffer.append(contentsOf: events)
                         }
                     }
                 }
 
+                guard !Task.isCancelled else { return }
                 self.stopPpgFlushTimer()
                 self.flushPpgBuffer()
                 self.isPpgStreaming = false
@@ -98,6 +111,7 @@ class PpgStreamManager {
 
                 self.ppgTask = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 self.stopPpgFlushTimer()
                 self.flushPpgBuffer()
                 self.isPpgStreaming = false
@@ -116,6 +130,8 @@ class PpgStreamManager {
         isPpgStreaming = false
         ppgTask?.cancel()
         ppgTask = nil
+        stopPpgFlushTimer()
+        flushPpgBuffer()
     }
 
     // MARK: - Buffer

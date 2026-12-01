@@ -17,6 +17,7 @@ enum PolarEvent: String, CaseIterable {
     case PolarGyrComplete
     case PolarPpgData
     case PolarPpgError
+    case PolarRecordingError
     case PolarPpgComplete
 }
 
@@ -31,17 +32,12 @@ class PolarBridge: RCTEventEmitter, ObservableObject
     private var deviceConnected = false
     private var batteryReceived = false
     private var connectionData: [String: Any] = [:]
+    private var pendingConnectionID: String?
     private var pendingResolver: RCTPromiseResolveBlock?
     private var pendingRejecter: RCTPromiseRejectBlock?
 
     private var scanTask: Task<Void, Never>?
-    private var hrManager: HrStreamManager?
-    private var accManager: AccStreamManager?
-    private var gyrManager: GyrStreamManager?
-    private var ppgManager: PpgStreamManager?
-
-    /// Flush interval for all sensor buffers (milliseconds)
-    private let SENSOR_BUFFER_MS: TimeInterval = 10_000
+    private let runtime: PolarStreamRuntime
 
     // Track whether React Native is actively listening
     private var hasListeners = false
@@ -50,50 +46,35 @@ class PolarBridge: RCTEventEmitter, ObservableObject
     private var pendingEvents: [(name: String, body: Any)] = []
     private let queueLock = NSLock() // Ensures thread safety during queue operations
 
-    override init() {
-        super.init()
-        api = PolarBleApiDefaultImpl.polarImplementation(
-            DispatchQueue.main,
-            features: [
-                .feature_hr,
-                .feature_polar_sdk_mode,
-                .feature_battery_info,
-                .feature_device_info,
-                .feature_polar_online_streaming,
-                .feature_polar_offline_recording,
-                .feature_polar_device_time_setup,
-                .feature_polar_h10_exercise_recording
-            ],
-            restoreIdentifier: "PolarBleSdkRestoreId"
-        )
+    override convenience init() {
+        self.init(restoreIdentifier: nil)
+    }
 
-        setObservers()
-        // Initialize stream managers
-        hrManager = HrStreamManager(api: api, bridge: self)
-        accManager = AccStreamManager(api: api, bridge: self)
-        gyrManager = GyrStreamManager(api: api, bridge: self)
-        ppgManager = PpgStreamManager(api: api, bridge: self)
+    init(restoreIdentifier: String?) {
+        let runtime = PolarStreamRuntime.launchRuntime
+            ?? PolarStreamRuntime(restoreIdentifier: restoreIdentifier ?? "PolarBleSdkRestoreId", recoveryEnabled: false)
+        self.runtime = runtime
+        self.api = runtime.api
+        super.init()
+        runtime.attach(self)
+        runtime.api.deviceInfoObserver = self
     }
 
     // Called by React Native when a listener is added
     override func startObserving() {
         NSLog("PolarBridge: startObserving")
+        queueLock.lock()
         hasListeners = true
+        queueLock.unlock()
         flushPendingEvents()
     }
 
     // Called by React Native when all listeners are removed
     override func stopObserving() {
         NSLog("PolarBridge: stopObserving")
+        queueLock.lock()
         hasListeners = false
-    }
-
-    private func setObservers() {
-        api?.observer = self
-        api?.deviceInfoObserver = self
-//         api?.powerStateObserver = self
-//         api?.deviceHrObserver = self
-//         api?.deviceFeaturesObserver = self
+        queueLock.unlock()
     }
 
     @objc(connectToDevice:resolver:rejecter:)
@@ -102,80 +83,74 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        do {
-            guard let api = api else {
-//                 throw PolarBleError.unconfigured
+        DispatchQueue.main.async {
+            guard let api = self.api else {
                 reject("UNCONFIGURED", "Polar API not initialized", nil)
                 return
             }
-
-            pendingResolver = resolve
-            pendingRejecter = reject
-            deviceConnected = false
-            batteryReceived = false
-            connectionData = [:]
-
-
-            try api.connectToDevice(identifier)
-            NSLog("PolarBridge: Connecting to device \(identifier)")
-        } catch {
-            NSLog("PolarBridge: Failed to connect \(error.localizedDescription)")
-            reject("INVALID_ARGUMENT", "Invalid device ID", error)
+            if self.runtime.isConnected(identifier),
+               let battery = try? api.getBatteryLevel(identifier: self.runtime.sdkIdentifier(for: identifier)) {
+                resolve(["connectedDeviceId": identifier, "batteryLevel": battery])
+                return
+            }
+            self.pendingResolver = resolve
+            self.pendingRejecter = reject
+            self.pendingConnectionID = identifier
+            self.deviceConnected = false
+            self.batteryReceived = false
+            self.connectionData = [:]
+            do {
+                try self.runtime.connect(identifier)
+            } catch {
+                self.pendingResolver = nil
+                self.pendingRejecter = nil
+                self.pendingConnectionID = nil
+                reject("INVALID_ARGUMENT", "Unable to connect to Polar device", error)
+            }
         }
     }
 
     @objc(disconnectFromDevice:)
     func disconnectFromDevice(_ identifier: String) {
-        guard let api = api else { return }
-        do {
-            try api.disconnectFromDevice(identifier)
-            NSLog("PolarBridge: Disconnected from \(identifier)")
-        } catch {
-            NSLog("PolarBridge: Failed to disconnect \(error.localizedDescription)")
+        DispatchQueue.main.async {
+            self.runtime.disconnect(identifier)
         }
     }
 
     @objc(fetchHrData:bufferMs:)
     func fetchHrData(_ deviceId: String, bufferMs: NSNumber?) {
-        hrManager?.fetchHrData(deviceId, bufferMs: bufferMs)
+        DispatchQueue.main.async { self.runtime.request(.hr, deviceID: deviceId, bufferMs: bufferMs) }
+    }
+
+    @objc func disposeHrStream() {
+        DispatchQueue.main.async { self.runtime.stop(.hr) }
     }
 
     @objc(fetchAccData:bufferMs:)
     func fetchAccData(_ deviceId: String, bufferMs: NSNumber?) {
-        accManager?.fetchAccData(deviceId, bufferMs: bufferMs)
+        DispatchQueue.main.async { self.runtime.request(.acc, deviceID: deviceId, bufferMs: bufferMs) }
+    }
+
+    @objc func disposeAccStream() {
+        DispatchQueue.main.async { self.runtime.stop(.acc) }
     }
 
     @objc(fetchGyrData:bufferMs:)
     func fetchGyrData(_ deviceId: String, bufferMs: NSNumber?) {
-        gyrManager?.fetchGyrData(deviceId, bufferMs: bufferMs)
+        DispatchQueue.main.async { self.runtime.request(.gyr, deviceID: deviceId, bufferMs: bufferMs) }
+    }
+
+    @objc func disposeGyrStream() {
+        DispatchQueue.main.async { self.runtime.stop(.gyr) }
     }
 
     @objc(fetchPpgData:bufferMs:)
     func fetchPpgData(_ deviceId: String, bufferMs: NSNumber?) {
-        ppgManager?.fetchPpgData(deviceId, bufferMs: bufferMs)
+        DispatchQueue.main.async { self.runtime.request(.ppg, deviceID: deviceId, bufferMs: bufferMs) }
     }
 
-    @objc func disposeHrStream(){
-        hrManager?.disposeHrStream()
-    }
-
-    @objc func disposeAccStream(){
-        accManager?.disposeAccStream()
-    }
-
-    @objc func disposeGyrStream(){
-        gyrManager?.disposeGyrStream()
-    }
-
-    @objc func disposePpgStream(){
-        ppgManager?.disposePpgStream()
-    }
-
-    private func disposeAllStreams() {
-        disposeHrStream()
-        disposeAccStream()
-        disposeGyrStream()
-        disposeAccStream()
+    @objc func disposePpgStream() {
+        DispatchQueue.main.async { self.runtime.stop(.ppg) }
     }
 
     @objc(getBatteryLevel:resolver:rejecter:)
@@ -330,6 +305,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
             pendingResolver?(connectionData)
             pendingResolver = nil
             pendingRejecter = nil
+            pendingConnectionID = nil
         }
     }
 
@@ -346,6 +322,10 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         if hasListeners {
             super.sendEvent(withName: name, body: body)
         } else {
+            if runtime.recoveryEnabled,
+               [PolarEvent.PolarHrData, .PolarAccData, .PolarGyrData, .PolarPpgData].contains(where: { $0.rawValue == name }) {
+                return // Recovery sessions already write sensor data to disk.
+            }
             NSLog("PolarBridge: Buffer queued event '\(name ?? "")' (JS listener inactive)")
             pendingEvents.append((name: name, body: body))
         }
@@ -364,7 +344,11 @@ class PolarBridge: RCTEventEmitter, ObservableObject
 
         // Dispatch to main queue to safely emit to React Native bridge
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.hasListeners else { return }
+            guard let self = self else { return }
+            self.queueLock.lock()
+            let listening = self.hasListeners
+            self.queueLock.unlock()
+            guard listening else { return }
             for event in eventsToFlush {
                 self.emitToSuper(name: event.name, body: event.body)
             }
@@ -428,21 +412,6 @@ class PolarBridge: RCTEventEmitter, ObservableObject
     }
 }
 
-// MARK: - PolarBleApiObserver
-extension PolarBridge : PolarBleApiObserver {
-    func deviceConnecting(_ polarDeviceInfo: PolarDeviceInfo) {
-        NSLog("Polar: Device connecting: \(polarDeviceInfo)")
-    }
-
-    func deviceConnected(_ polarDeviceInfo: PolarDeviceInfo) {
-        NSLog("Polar: Device connected: \(polarDeviceInfo.deviceId)")
-    }
-
-    func deviceDisconnected(_ polarDeviceInfo: PolarDeviceInfo, pairingError: Bool) {
-        NSLog("Polar: Device disconnected: \(polarDeviceInfo.deviceId) Pairing error: \(pairingError)")
-    }
-}
-
 // MARK: - PolarBleApiDeviceInfoObserver
 extension PolarBridge: PolarBleApiDeviceInfoObserver {
     func disInformationReceivedWithKeysAsStrings(_ identifier: String, key: String, value: String) {
@@ -455,8 +424,11 @@ extension PolarBridge: PolarBleApiDeviceInfoObserver {
 
     func batteryLevelReceived(_ identifier: String, batteryLevel: UInt) {
         NSLog("Polar: Battery for \(identifier): \(batteryLevel)%")
+        guard let pendingConnectionID,
+              runtime.sdkIdentifier(for: pendingConnectionID).caseInsensitiveCompare(identifier) == .orderedSame
+                || pendingConnectionID.caseInsensitiveCompare(identifier) == .orderedSame else { return }
         connectionData["batteryLevel"] = Int(batteryLevel)
-        connectionData["connectedDeviceId"] = identifier
+        connectionData["connectedDeviceId"] = pendingConnectionID
         deviceConnected = true
         batteryReceived = true
         maybeResolve()
@@ -464,5 +436,261 @@ extension PolarBridge: PolarBleApiDeviceInfoObserver {
 
     func batteryChargingStatusReceived(_ identifier: String, chargingStatus: BleBasClient.ChargeState) {
         NSLog("Polar: Battery Charging status for \(identifier): \(chargingStatus)")
+    }
+}
+
+/// Process-wide Polar owner created by the host before React Native starts.
+@objc(PolarBluetoothRecovery)
+public final class PolarBluetoothRecovery: NSObject {
+    @objc public static func start() {
+        guard PolarStreamRuntime.launchRuntime == nil else { return }
+        PolarStreamRuntime.launchRuntime = PolarStreamRuntime(
+            restoreIdentifier: "PolarBleSdkRestoreId", recoveryEnabled: true)
+    }
+}
+
+private final class PolarStreamRuntime: PolarBleApiObserver, PolarBleApiDeviceFeaturesObserver,
+                                        PolarBleApiPowerStateObserver {
+    enum Stream: String, CaseIterable {
+        case hr, acc, gyr, ppg
+
+        var feature: PolarBleSdkFeature {
+            self == .hr ? .feature_hr : .feature_polar_online_streaming
+        }
+    }
+
+    static var launchRuntime: PolarStreamRuntime?
+    private struct Intent: Codable {
+        let deviceID: String
+        var address: UUID?
+        let sessionID: String
+        var buffers: [String: Double]
+    }
+
+    var api: PolarBleApi
+    let recoveryEnabled: Bool
+    private var intent: Intent?
+    private var coldStreams = Set<Stream>()
+    private var connected: PolarDeviceInfo?
+    private var recoveryConnectRequested = false
+    private let hr: HrStreamManager
+    private let acc: AccStreamManager
+    private let gyr: GyrStreamManager
+    private let ppg: PpgStreamManager
+    private weak var bridge: PolarBridge?
+
+    init(restoreIdentifier: String, recoveryEnabled: Bool) {
+        self.recoveryEnabled = recoveryEnabled
+        if recoveryEnabled {
+            do {
+                let data = try Data(contentsOf: Self.intentURL())
+                let saved = try JSONDecoder().decode(Intent.self, from: data)
+                try PolarBatchStore.shared.resume(sessionID: saved.sessionID, deviceID: saved.deviceID)
+                intent = saved
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // There is no recording to recover.
+            } catch {
+                NSLog("Polar recovery: could not read intent: %@", error.localizedDescription)
+            }
+        }
+        let api = PolarBleApiDefaultImpl.polarImplementation(
+            DispatchQueue.main,
+            features: [
+                .feature_hr, .feature_polar_sdk_mode, .feature_battery_info, .feature_device_info,
+                .feature_polar_online_streaming, .feature_polar_offline_recording,
+                .feature_polar_device_time_setup, .feature_polar_h10_exercise_recording
+            ],
+            restoreIdentifier: restoreIdentifier
+        )
+        self.api = api
+        hr = HrStreamManager(api: api)
+        acc = AccStreamManager(api: api)
+        gyr = GyrStreamManager(api: api)
+        ppg = PpgStreamManager(api: api)
+        if let intent {
+            coldStreams = Set(intent.buffers.keys.compactMap(Stream.init(rawValue:)))
+            NSLog("Polar recovery: loaded %d stream intents for session %@", coldStreams.count, intent.sessionID)
+        }
+        self.api.observer = self
+        self.api.deviceFeaturesObserver = self
+        self.api.powerStateObserver = self
+    }
+
+    func attach(_ bridge: PolarBridge) {
+        self.bridge = bridge
+        hr.bridge = bridge
+        acc.bridge = bridge
+        gyr.bridge = bridge
+        ppg.bridge = bridge
+    }
+
+    private func matches(_ identifier: String, _ other: String) -> Bool {
+        identifier.caseInsensitiveCompare(other) == .orderedSame
+    }
+
+    private func matches(_ info: PolarDeviceInfo, _ identifier: String) -> Bool {
+        matches(info.deviceId, identifier) || matches(info.address.uuidString, identifier)
+            || (intent.map { matches($0.deviceID, identifier) && $0.address == info.address } ?? false)
+    }
+
+    func isConnected(_ identifier: String) -> Bool {
+        connected.map { matches($0, identifier) } ?? false
+    }
+
+    func sdkIdentifier(for identifier: String) -> String {
+        if let connected, matches(connected, identifier) { return connected.deviceId }
+        return identifier
+    }
+
+    func connect(_ identifier: String) throws {
+        if let intent, !matches(intent.deviceID, identifier), !isConnected(identifier) {
+            disconnect(intent.deviceID)
+        }
+        if !isConnected(identifier) {
+            if let intent, matches(intent.deviceID, identifier), recoveryConnectRequested { return }
+            try api.connectToDevice(identifier)
+        }
+    }
+
+    func disconnect(_ identifier: String) {
+        let sdkID = sdkIdentifier(for: identifier)
+        if let intent, matches(intent.deviceID, identifier) || matches(sdkID, self.sdkIdentifier(for: intent.deviceID)) {
+            Stream.allCases.forEach(stop)
+            recoveryConnectRequested = false
+        } else if !recoveryEnabled {
+            Stream.allCases.forEach(stopManager)
+        }
+        do { try api.disconnectFromDevice(sdkID) }
+        catch { NSLog("Polar: disconnect failed: %@", error.localizedDescription) }
+    }
+
+    func request(_ stream: Stream, deviceID: String, bufferMs: NSNumber?) {
+        guard recoveryEnabled else {
+            start(stream, sdkID: deviceID, bufferMs: bufferMs)
+            return
+        }
+        if let intent, !matches(intent.deviceID, deviceID) { disconnect(intent.deviceID) }
+        do {
+            if intent == nil {
+                let sessionID = try PolarBatchStore.shared.begin(deviceID: deviceID)
+                intent = Intent(deviceID: deviceID, address: isConnected(deviceID) ? connected?.address : nil,
+                                sessionID: sessionID, buffers: [:])
+            }
+            let interval = bufferMs?.doubleValue ?? -1
+            intent?.buffers[stream.rawValue] = interval.isFinite ? interval : -1
+            saveIntent()
+            resumeReadyStreams()
+        } catch {
+            report(error, deviceID: deviceID)
+            // Recording failure should still allow foreground streaming.
+            start(stream, sdkID: sdkIdentifier(for: deviceID), bufferMs: bufferMs, recordingID: deviceID)
+        }
+    }
+
+    func stop(_ stream: Stream) {
+        stopManager(stream)
+        coldStreams.remove(stream)
+        guard var current = intent else { return }
+        current.buffers.removeValue(forKey: stream.rawValue)
+        if current.buffers.isEmpty {
+            intent = nil
+            saveIntent()
+            do { try PolarBatchStore.shared.end(sessionID: current.sessionID) }
+            catch { report(error, deviceID: current.deviceID) }
+        } else {
+            intent = current
+            saveIntent()
+        }
+    }
+
+    private static func intentURL() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                    appropriateFor: nil, create: true)
+            .appendingPathComponent("PolarStreamRecovery.json")
+    }
+
+    private func saveIntent() {
+        do {
+            let url = try Self.intentURL()
+            if let intent {
+                let data = try JSONEncoder().encode(intent)
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } else if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch { report(error, deviceID: intent?.deviceID ?? "") }
+    }
+
+    private func report(_ error: Error, deviceID: String) {
+        NSLog("Polar recovery: %@", error.localizedDescription)
+        bridge?.sendEvent(withName: PolarEvent.PolarRecordingError.rawValue,
+                          body: ["deviceId": deviceID, "error": error.localizedDescription])
+    }
+
+    private func resumeReadyStreams() {
+        guard let current = intent, let connected, matches(connected, current.deviceID) else { return }
+        let sdkID = connected.deviceId
+        for stream in Stream.allCases {
+            guard let interval = current.buffers[stream.rawValue],
+                  api.isFeatureReady(sdkID, feature: stream.feature) else { continue }
+            let cold = coldStreams.remove(stream) != nil
+            if cold { NSLog("Polar recovery: restarting %@ for session %@", stream.rawValue, current.sessionID) }
+            start(stream, sdkID: sdkID, bufferMs: NSNumber(value: interval),
+                  recordingID: current.deviceID, resume: cold)
+        }
+    }
+
+    private func start(_ stream: Stream, sdkID: String, bufferMs: NSNumber?,
+                       recordingID: String? = nil, resume: Bool = false) {
+        switch stream {
+        case .hr: hr.fetchHrData(sdkID, bufferMs: bufferMs, recordingDeviceID: recordingID, resume: resume)
+        case .acc: acc.fetchAccData(sdkID, bufferMs: bufferMs, recordingDeviceID: recordingID, resume: resume)
+        case .gyr: gyr.fetchGyrData(sdkID, bufferMs: bufferMs, recordingDeviceID: recordingID, resume: resume)
+        case .ppg: ppg.fetchPpgData(sdkID, bufferMs: bufferMs, recordingDeviceID: recordingID, resume: resume)
+        }
+    }
+
+    private func stopManager(_ stream: Stream) {
+        switch stream {
+        case .hr: hr.disposeHrStream()
+        case .acc: acc.disposeAccStream()
+        case .gyr: gyr.disposeGyrStream()
+        case .ppg: ppg.disposePpgStream()
+        }
+    }
+
+    func blePowerOn() {
+        // The SDK restores connected peripherals before issuing this callback.
+        guard let intent, !isConnected(intent.deviceID), !recoveryConnectRequested else { return }
+        do {
+            try api.connectToDevice(intent.address?.uuidString ?? intent.deviceID)
+            recoveryConnectRequested = true
+        } catch { report(error, deviceID: intent.deviceID) }
+    }
+
+    func blePowerOff() { recoveryConnectRequested = false }
+
+    func deviceConnecting(_ info: PolarDeviceInfo) {}
+
+    func deviceConnected(_ info: PolarDeviceInfo) {
+        connected = info
+        recoveryConnectRequested = false
+        if let current = intent, matches(info, current.deviceID), current.address != info.address {
+            intent?.address = info.address
+            saveIntent()
+        }
+        NSLog("Polar: device connected: %@", info.deviceId)
+    }
+
+    func deviceDisconnected(_ info: PolarDeviceInfo, info disconnectInfo: PolarBleDisconnectInfo) {
+        if connected?.address == info.address { connected = nil }
+        if let intent, matches(info, intent.deviceID) {
+            recoveryConnectRequested = false
+            Stream.allCases.forEach(stopManager)
+        }
+    }
+
+    func bleSdkFeatureReady(_ identifier: String, feature: PolarBleSdkFeature) {
+        resumeReadyStreams()
     }
 }

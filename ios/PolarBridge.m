@@ -33,3 +33,20 @@ RCT_EXTERN_METHOD(getDiskSpace:(NSString *)deviceId
 RCT_EXTERN_METHOD(doFactoryReset:(NSString *)deviceId)
 
 @end
+
+@interface RCT_EXTERN_MODULE(PolarRecordingStorage, NSObject)
+RCT_EXTERN_METHOD(begin:(NSString *)deviceId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(end:(NSString *)sessionId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(remove:(NSString *)sessionId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(read:(NSString *)sessionId offset:(NSString *)offset limit:(NSNumber *)limit resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+@end
+
+// Call on the main thread during the host app's didFinishLaunching callback.
+@interface PolarBluetoothRecovery : NSObject
++ (void)start;
+@end
+
+void PolarBridgeStartBluetoothRecovery(void)
+{
+  [PolarBluetoothRecovery start];
+}

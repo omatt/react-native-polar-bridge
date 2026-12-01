@@ -4,7 +4,7 @@ import React
 
 class GyrStreamManager {
 
-    private weak var bridge: PolarBridge?
+    weak var bridge: PolarBridge?
     private var api: PolarBleApi?
 
     private var gyrTask: Task<Void, Never>?
@@ -16,14 +16,15 @@ class GyrStreamManager {
 
     private let SENSOR_BUFFER_MS: TimeInterval = 10_000
 
-    init(api: PolarBleApi?, bridge: PolarBridge) {
+    init(api: PolarBleApi?, bridge: PolarBridge? = nil) {
         self.api = api
         self.bridge = bridge
     }
 
     // MARK: - Public
 
-    func fetchGyrData(_ deviceId: String, bufferMs: NSNumber?) {
+    func fetchGyrData(_ deviceId: String, bufferMs: NSNumber?, recordingDeviceID: String? = nil,
+                          resume: Bool = false) {
         NSLog("GyrStreamManager: Fetch GYR Data called on: \(deviceId) bufferMs: \(String(describing: bufferMs))")
 
         let resolvedBufferMs: TimeInterval
@@ -39,10 +40,8 @@ class GyrStreamManager {
         }
 
         if isGyrStreaming {
+            if recordingDeviceID != nil { return }
             disposeGyrStream()
-            stopGyrFlushTimer()
-            flushGyrBuffer()
-            isGyrStreaming = false
 
             bridge?.sendEvent(
                 withName: PolarEvent.PolarGyrComplete.rawValue,
@@ -58,13 +57,21 @@ class GyrStreamManager {
             guard let self = self else { return }
 
             do {
+                if resume {
+                    // A restored link can still have the previous process's measurement active.
+                    do { try await api.stopStreaming(deviceId, type: .gyro) }
+                    catch { NSLog("Polar recovery: stop previous Gyr measurement: %@", error.localizedDescription) }
+                }
+                try Task.checkCancellation()
                 let settings = try await api.requestStreamSettings(deviceId, feature: .gyro)
+                try Task.checkCancellation()
                 let stream = api.startGyroStreaming(deviceId, settings: settings)
 
                 for try await gyrData in stream {
                     if Task.isCancelled { break }
 
                     self.gyrBufferQueue.async {
+                        var events: [[String: Any]] = []
                         for sample in gyrData {
                             var event: [String: Any] = [:]
                             event["gyrX"] = "\(sample.x)"
@@ -72,11 +79,22 @@ class GyrStreamManager {
                             event["gyrZ"] = "\(sample.z)"
                             event["gyrTimestamp"] = Double(sample.timeStamp)
 
-                            self.gyrBuffer.append(event)
+                            events.append(event)
                         }
+                        do {
+                            try PolarBatchStore.shared.append(deviceID: recordingDeviceID ?? deviceId,
+                                event: .PolarGyrData, samples: events)
+                        } catch {
+                            DispatchQueue.main.async {
+                                self.bridge?.sendEvent(withName: PolarEvent.PolarRecordingError.rawValue,
+                                    body: ["deviceId": deviceId, "error": error.localizedDescription])
+                            }
+                        }
+                        self.gyrBuffer.append(contentsOf: events)
                     }
                 }
 
+                guard !Task.isCancelled else { return }
                 self.stopGyrFlushTimer()
                 self.flushGyrBuffer()
                 self.isGyrStreaming = false
@@ -88,6 +106,7 @@ class GyrStreamManager {
 
                 self.gyrTask = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 self.stopGyrFlushTimer()
                 self.flushGyrBuffer()
                 self.isGyrStreaming = false
@@ -106,6 +125,8 @@ class GyrStreamManager {
         isGyrStreaming = false
         gyrTask?.cancel()
         gyrTask = nil
+        stopGyrFlushTimer()
+        flushGyrBuffer()
     }
 
     // MARK: - Buffer
