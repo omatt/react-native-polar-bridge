@@ -452,8 +452,13 @@ export default function App() {
 
   const getPolarDeviceTime = (connectedDeviceId: string)=>{
     getDeviceTime(connectedDeviceId).then((deviceTime: DeviceTime) =>{
+      const timeNowInMs = Date.now();
+      console.log('Device Time', `${new Date()} ms: ${timeNowInMs} converted timeInMs: ${formatDateYYYYMMDDHHMMSS(timeNowInMs)}`)
       console.log('Polar Device Time',
         `${deviceTime.time} ms: ${deviceTime.timeMs} converted timeInMs: ${formatDateYYYYMMDDHHMMSS(deviceTime.timeMs)}`
+      );
+      console.log('Polar Device Time',
+        `diff: ${timeNowInMs - deviceTime.timeMs}`
       );
     });
   }
@@ -776,11 +781,28 @@ export default function App() {
           <Button
             title='Factory Reset'
             onPress={() => {
-              if (connectedDeviceId != null) {
-                doFactoryReset(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
+              Alert.alert(
+                'Warning',
+                'Are you sure you want to perform a factory reset on the Polar device?',
+                [
+                  {
+                    text: 'Cancel',
+                    style: 'cancel',
+                  },
+                  {
+                    text: 'Yes',
+                    style: 'destructive',
+                    onPress: () => {
+                      if (connectedDeviceId != null) {
+                        doFactoryReset(connectedDeviceId);
+                      } else {
+                        displayDialogNoConnectedDevice();
+                      }
+                    },
+                  },
+                ],
+                {cancelable: false},
+              );
             }}
           />
         </View>
