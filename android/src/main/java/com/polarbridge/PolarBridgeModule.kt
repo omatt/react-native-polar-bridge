@@ -418,7 +418,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   // Sets the date time on the Polar device
   override fun setDeviceTime(deviceId: String) {
-    val now = LocalDateTime.now(ZoneOffset.UTC)
+    val now = LocalDateTime.now()
     Log.e(TAG, "Set device: $deviceId time to ${now}")
     try {
       rxCompletable { fileTransfers.run { api.setLocalTime(deviceId, now) } }
@@ -437,18 +437,15 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun getDeviceTime(deviceId: String, promise: Promise) {
     Log.e(TAG, "Get Devices Time")
-    rxSingle { fileTransfers.run { api.getLocalTime(deviceId) } }
+    rxSingle { fileTransfers.run { api.getLocalTimeWithZone(deviceId).toInstant() } }
       .observeOn(AndroidSchedulers.mainThread())
       .subscribe(
-        { calendar ->
-          val timeGetString = "${calendar} read from the device"
-
+        { instant ->
           val map: WritableMap = Arguments.createMap()
-          map.putString("time", "${calendar.toInstant(ZoneOffset.UTC)}")
+          map.putString("time", instant.toString())
           // Long not supported, use double as workaround
           // See: https://github.com/facebook/react-native/issues/9685
-          map.putDouble("timeMs", calendar.toInstant(ZoneOffset.UTC)
-            .toEpochMilli().toDouble())
+          map.putDouble("timeMs", instant.toEpochMilli().toDouble())
           promise.resolve(map)
         },
         { error: Throwable ->
