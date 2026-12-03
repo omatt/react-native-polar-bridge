@@ -100,6 +100,24 @@ dependencies {
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.10.2'
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
   implementation 'com.github.polarofficial:polar-ble-sdk:8.5.0'
+
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
+}
+
+tasks.withType(Test).configureEach {
+  testLogging {
+    events "passed", "failed", "skipped"
+    exceptionFormat "full"
+  }
+
+  afterSuite { descriptor, result ->
+    if (descriptor.parent == null) {
+      logger.lifecycle("Android unit tests: ${result.testCount} total, " +
+        "${result.successfulTestCount} passed, ${result.failedTestCount} failed, " +
+        "${result.skippedTestCount} skipped")
+    }
+  }
 }
 
 react {

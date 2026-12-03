@@ -1,5 +1,4 @@
 import Foundation
-import React
 
 final class PolarBatchStore {
     static let shared = PolarBatchStore()
@@ -7,21 +6,28 @@ final class PolarBatchStore {
     private let queue = DispatchQueue(label: "com.polarbridge.recordings")
     private let activeKey = "com.polarbridge.activeRecording"
     private let chunkSize = 64 * 1024
+    private let defaults: UserDefaults
+    private let directory: URL?
     private var writer: FileHandle?
     private var writtenEvents = Set<String>()
 
+    init(defaults: UserDefaults = .standard, directory: URL? = nil) {
+        self.defaults = defaults
+        self.directory = directory
+    }
+
     private var active: [String: String]? {
-        UserDefaults.standard.dictionary(forKey: activeKey) as? [String: String]
+        defaults.dictionary(forKey: activeKey) as? [String: String]
     }
 
     private func fileURL(_ id: String) throws -> URL {
         guard let uuid = UUID(uuidString: id) else {
             throw failure("Invalid recording session ID")
         }
-        let root = try FileManager.default.url(for: .applicationSupportDirectory,
+        let root = try directory ?? FileManager.default.url(for: .applicationSupportDirectory,
             in: .userDomainMask, appropriateFor: nil, create: true)
-        return root.appendingPathComponent("PolarRecordings", isDirectory: true)
-            .appendingPathComponent(uuid.uuidString).appendingPathExtension("jsonl")
+            .appendingPathComponent("PolarRecordings", isDirectory: true)
+        return root.appendingPathComponent(uuid.uuidString).appendingPathExtension("jsonl")
     }
 
     private func failure(_ message: String) -> NSError {
@@ -41,7 +47,7 @@ final class PolarBatchStore {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true)
             try Data().write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            UserDefaults.standard.set(["deviceId": deviceID, "sessionId": id], forKey: activeKey)
+            defaults.set(["deviceId": deviceID, "sessionId": id], forKey: activeKey)
             return id
         }
     }
@@ -55,7 +61,7 @@ final class PolarBatchStore {
             if let active, active["sessionId"] != sessionID || active["deviceId"] != deviceID {
                 throw failure("Another recording session is active")
             }
-            UserDefaults.standard.set(["deviceId": deviceID, "sessionId": sessionID], forKey: activeKey)
+            defaults.set(["deviceId": deviceID, "sessionId": sessionID], forKey: activeKey)
         }
     }
 
@@ -68,7 +74,7 @@ final class PolarBatchStore {
                 try writer.close()
             }
             writtenEvents.removeAll()
-            UserDefaults.standard.removeObject(forKey: activeKey)
+            defaults.removeObject(forKey: activeKey)
         }
     }
 
@@ -163,50 +169,5 @@ final class PolarBatchStore {
             }
             return ["batches": batches, "nextOffset": String(cursor)]
         }
-    }
-}
-
-@objc(PolarRecordingStorage)
-class PolarRecordingStorage: NSObject {
-    @objc static func requiresMainQueueSetup() -> Bool { false }
-
-    @objc(begin:resolver:rejecter:)
-    func begin(_ deviceID: String, resolver: RCTPromiseResolveBlock, rejecter: RCTPromiseRejectBlock) {
-        respond(resolver, rejecter) { try PolarBatchStore.shared.begin(deviceID: deviceID) }
-    }
-
-    @objc(end:resolver:rejecter:)
-    func end(_ sessionID: String, resolver: RCTPromiseResolveBlock, rejecter: RCTPromiseRejectBlock) {
-        respond(resolver, rejecter) {
-            try PolarBatchStore.shared.end(sessionID: sessionID)
-            return nil
-        }
-    }
-
-    @objc(remove:resolver:rejecter:)
-    func remove(_ sessionID: String, resolver: RCTPromiseResolveBlock, rejecter: RCTPromiseRejectBlock) {
-        respond(resolver, rejecter) {
-            try PolarBatchStore.shared.remove(sessionID: sessionID)
-            return nil
-        }
-    }
-
-    @objc(read:offset:limit:resolver:rejecter:)
-    func read(_ sessionID: String, offset: String, limit: NSNumber,
-              resolver: RCTPromiseResolveBlock, rejecter: RCTPromiseRejectBlock) {
-        guard let cursor = UInt64(offset), (1...100).contains(limit.intValue),
-              Double(limit.intValue) == limit.doubleValue else {
-            rejecter("POLAR_RECORDING", "Invalid recording cursor or page limit", nil)
-            return
-        }
-        respond(resolver, rejecter) {
-            try PolarBatchStore.shared.read(sessionID: sessionID, offset: cursor, limit: limit.intValue)
-        }
-    }
-
-    private func respond(_ resolve: RCTPromiseResolveBlock, _ reject: RCTPromiseRejectBlock,
-                         _ operation: () throws -> Any?) {
-        do { resolve(try operation()) }
-        catch { reject("POLAR_RECORDING", error.localizedDescription, error) }
     }
 }

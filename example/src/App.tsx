@@ -118,7 +118,7 @@ export default function App() {
     const onDeviceFound = polarEmitter.addListener(
       emittedEventId.SCAN_DEVICE_FOUND,
       (device: ScannedDevice) => {
-        console.log('Device found:', device);
+        // console.log('Device found:', device);
         // Store device in list, update state, etc.
         setDevices((prevDevices) => {
           const exists = prevDevices.some(

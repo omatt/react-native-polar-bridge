@@ -8,7 +8,6 @@ import com.polar.sdk.api.errors.PolarInvalidArgument
 import com.polar.sdk.api.model.PolarHrData
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.rx3.asFlowable
 
 class HrStreamManager(
@@ -21,7 +20,6 @@ class HrStreamManager(
   fun fetchHrData(deviceId: String, ms: Double?, sensorBufferMs: Long) {
     Log.d(TAG, "Fetch Heart Data called on: $deviceId ")
 
-    val bufferMs = ms?.toLong()?.takeIf { it >= 0 } ?: sensorBufferMs
     val isDisposed = hrDisposable?.isDisposed ?: true
 
     try {
@@ -35,12 +33,10 @@ class HrStreamManager(
               )
             }
           }
-          .buffer(bufferMs, TimeUnit.MILLISECONDS)
+          .bufferHrSamples(ms, sensorBufferMs)
           .observeOn(AndroidSchedulers.mainThread())
           .subscribe(
             { samples ->
-              if (samples.isEmpty()) return@subscribe
-
               Log.d(TAG, "Flushing HR buffer (${samples.size} samples)")
 
               samples.forEach { item ->

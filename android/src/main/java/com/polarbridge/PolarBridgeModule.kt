@@ -17,12 +17,9 @@ import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
 import java.time.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.rx3.asFlowable
 import kotlinx.coroutines.rx3.rxCompletable
 import kotlinx.coroutines.rx3.rxSingle
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 @ReactModule(name = PolarBridgeModule.NAME)
 class PolarBridgeModule(reactContext: ReactApplicationContext) :
@@ -39,11 +36,10 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   private var scanDisposable: Disposable? = null
 
-  // Polar 8.5 rejects overlapping file transfers.
-  private val fileTransferMutex = Mutex()
+  private val fileTransfers = PolarFileTransfers()
 
   private suspend fun listOfflineRecordings(deviceId: String): List<PolarOfflineRecordingEntry> =
-    fileTransferMutex.withLock { api.listOfflineRecordings(deviceId).toList() }
+    fileTransfers.list { api.listOfflineRecordings(deviceId) }
 
   private val api: PolarBleApi by lazy {
     // Notice all features are enabled
@@ -299,7 +295,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     rxCompletable(Dispatchers.Main) {
       for (entry in listOfflineRecordings(deviceId)) {
         try {
-          val recording = fileTransferMutex.withLock {
+          val recording = fileTransfers.run {
             api.getOfflineRecord(deviceId, entry, recordingKey)
           }
           Log.d(TAG, "Recording ${entry.path} downloaded. Size: ${entry.size}")
@@ -406,7 +402,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
       var deleted = 0
       for (entry in entries) {
         try {
-          fileTransferMutex.withLock { api.removeOfflineRecord(deviceId, entry) }
+          fileTransfers.run { api.removeOfflineRecord(deviceId, entry) }
           Log.d(TAG, "Recording file ${++deleted} out of ${entries.size} deleted")
         } catch (error: CancellationException) {
           throw error
@@ -425,7 +421,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     val now = LocalDateTime.now(ZoneOffset.UTC)
     Log.e(TAG, "Set device: $deviceId time to ${now}")
     try {
-      rxCompletable { fileTransferMutex.withLock { api.setLocalTime(deviceId, now) } }
+      rxCompletable { fileTransfers.run { api.setLocalTime(deviceId, now) } }
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           {
@@ -441,7 +437,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun getDeviceTime(deviceId: String, promise: Promise) {
     Log.e(TAG, "Get Devices Time")
-    rxSingle { fileTransferMutex.withLock { api.getLocalTime(deviceId) } }
+    rxSingle { fileTransfers.run { api.getLocalTime(deviceId) } }
       .observeOn(AndroidSchedulers.mainThread())
       .subscribe(
         { calendar ->
@@ -464,7 +460,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun getDiskSpace(deviceId: String, promise: Promise) {
     Log.e(TAG, "Get Disk Space")
-    rxSingle { fileTransferMutex.withLock { api.getDiskSpace(deviceId) } }
+    rxSingle { fileTransfers.run { api.getDiskSpace(deviceId) } }
       .observeOn(AndroidSchedulers.mainThread())
       .subscribe(
         { diskSpace ->
@@ -485,7 +481,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun doFactoryReset(deviceId: String) {
     try {
-      rxCompletable { fileTransferMutex.withLock { api.doFactoryReset(deviceId, preservePairingInformation = true) } }
+      rxCompletable { fileTransfers.run { api.doFactoryReset(deviceId, preservePairingInformation = true) } }
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           {

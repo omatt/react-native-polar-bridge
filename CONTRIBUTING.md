@@ -68,11 +68,32 @@ To fix formatting errors, run the following:
 yarn lint --fix
 ```
 
-Remember to add tests for your change if possible. Run the unit tests by:
+### Running unit tests
 
-```sh
-yarn test
-```
+Install the workspace dependencies with `yarn`, then run these commands from the repository root:
+
+| Command | Coverage | Requirements |
+| --- | --- | --- |
+| `yarn test --runInBand` | JavaScript API and recording storage wrappers (Jest) | Node and Yarn |
+| `yarn test:android` | Android file-transfer sequencing (Gradle/JUnit) | JDK 17 or newer and Android SDK configured via `ANDROID_HOME` or `example/android/local.properties` |
+| `yarn test:ios` | Native Swift recording storage, pagination, and recovery (XCTest via Swift Package Manager) | macOS and Swift 5.9 or newer |
+| `yarn test:all` | All three suites | All of the above |
+
+Run `yarn test --watch` when iterating on a Jest test. In a checkout with
+dependencies already installed and no Yarn lockfile, the same scripts run with
+`npm test -- --runInBand`, `npm run test:android`, `npm run test:ios`, or
+`npm run test:all`. On Windows, run
+`gradlew.bat :react-native-polar-bridge:testDebugUnitTest --rerun --console=plain`
+from `example/android`.
+
+The Android command reruns the unit tests and prints each result plus the totals.
+Gradle can still reuse compilation outputs. The HTML report is available at
+`android/build/reports/tests/testDebugUnitTest/index.html`.
+
+The unit tests use mocks or local storage and run without an emulator, simulator,
+or Polar device. The Swift tests also run without CocoaPods. Use the example app
+with a physical Polar device to verify BLE connection, streaming, and CoreBluetooth
+state restoration.
 
 ### Commit message convention
 

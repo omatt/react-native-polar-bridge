@@ -135,6 +135,8 @@ const BUFFER_MS = 5_000;
 fetchHrData(connectedDeviceId, BUFFER_MS);
 ```
 
+On Android, pass `0` to deliver HR samples as they arrive without timed batching.
+
 Listen for emitted events of the HR data.
 
 ```js
