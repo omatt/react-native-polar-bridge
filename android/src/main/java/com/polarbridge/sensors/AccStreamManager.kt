@@ -9,6 +9,7 @@ import com.polar.sdk.api.model.PolarSensorSetting
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.rx3.asFlowable
 
 class AccStreamManager(
   private val api: PolarBleApi,
@@ -25,7 +26,7 @@ class AccStreamManager(
       if (isDisposed) {
         accDisposable = sensorSettings.requestStreamSettings(deviceId, PolarBleApi.PolarDeviceDataType.ACC)
           .flatMap { settings: PolarSensorSetting ->
-            api.startAccStreaming(deviceId, settings)
+            api.startAccStreaming(deviceId, settings).asFlowable()
           }
           .flatMapIterable { it.samples }
           .buffer(bufferMs, TimeUnit.MILLISECONDS)

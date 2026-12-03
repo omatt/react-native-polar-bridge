@@ -10,6 +10,7 @@ import com.polar.sdk.api.model.PolarPpgData
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.rx3.asFlowable
 
 class PpgStreamManager(
   private val api: PolarBleApi,
@@ -26,7 +27,7 @@ class PpgStreamManager(
       if (isDisposed) {
         ppgDisposable = sensorSettings.requestStreamSettings(deviceId, PolarBleApi.PolarDeviceDataType.PPG)
           .flatMap { settings: PolarSensorSetting ->
-            api.startPpgStreaming(deviceId, settings)
+            api.startPpgStreaming(deviceId, settings).asFlowable()
           }
           .filter { it.type == PolarPpgData.PpgDataType.PPG3_AMBIENT1 }
           .flatMapIterable { it.samples }

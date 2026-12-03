@@ -9,6 +9,7 @@ import com.polar.sdk.api.model.PolarSensorSetting
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.rx3.asFlowable
 
 class GyrStreamManager(
   private val api: PolarBleApi,
@@ -25,7 +26,7 @@ class GyrStreamManager(
       if (isDisposed) {
         gyrDisposable = sensorSettings.requestStreamSettings(deviceId, PolarBleApi.PolarDeviceDataType.GYRO)
           .flatMap { settings: PolarSensorSetting ->
-            api.startGyroStreaming(deviceId, settings)
+            api.startGyroStreaming(deviceId, settings).asFlowable()
           }
           .flatMapIterable { it.samples }
           .buffer(bufferMs, TimeUnit.MILLISECONDS)

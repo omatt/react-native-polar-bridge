@@ -6,22 +6,23 @@ import com.facebook.react.module.annotations.ReactModule
 import com.polar.sdk.api.PolarBleApi
 import com.polar.sdk.api.PolarBleApiCallback
 import com.polar.sdk.api.PolarBleApiDefaultImpl
-import com.polar.sdk.api.PolarH10OfflineExerciseApi
 import com.polar.sdk.api.errors.PolarInvalidArgument
 import com.polar.sdk.api.model.*
 import com.polarbridge.sensors.*
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
-import io.reactivex.rxjava3.schedulers.Schedulers
 import com.polar.androidcommunications.api.ble.model.DisInfo
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
-import io.reactivex.rxjava3.core.Flowable
-import io.reactivex.rxjava3.core.Single
-import java.util.*
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.TimeUnit
 import java.time.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.rx3.asFlowable
+import kotlinx.coroutines.rx3.rxCompletable
+import kotlinx.coroutines.rx3.rxSingle
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @ReactModule(name = PolarBridgeModule.NAME)
 class PolarBridgeModule(reactContext: ReactApplicationContext) :
@@ -37,6 +38,12 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
   private var deviceId = "B4291522"
 
   private var scanDisposable: Disposable? = null
+
+  // Polar 8.5 rejects overlapping file transfers.
+  private val fileTransferMutex = Mutex()
+
+  private suspend fun listOfflineRecordings(deviceId: String): List<PolarOfflineRecordingEntry> =
+    fileTransferMutex.withLock { api.listOfflineRecordings(deviceId).toList() }
 
   private val api: PolarBleApi by lazy {
     // Notice all features are enabled
@@ -73,16 +80,12 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
         runResolve()
       }
 
-      override fun disInformationReceived(identifier: String, disInfo: DisInfo) {
-        TODO("Not yet implemented")
-      }
+      override fun disInformationReceived(identifier: String, disInfo: DisInfo) {}
 
       override fun htsNotificationReceived(
         identifier: String,
         data: PolarHealthThermometerData
-      ) {
-        TODO("Not yet implemented")
-      }
+      ) {}
 
       override fun batteryLevelReceived(identifier: String, level: Int) {
         Log.d("Polar", "Battery for $identifier: $level%")
@@ -140,7 +143,11 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
       // Dispose all existing streams. SDK mode enable command stops all the streams
       // but client is not informed. This is workaround for the bug.
       disposeAllStreams()
-      api.enableSDKMode(deviceId)
+      rxCompletable { api.enableSDKMode(deviceId) }
+        .subscribe(
+          { Log.d(TAG, "SDK mode enabled for $deviceId") },
+          { error -> Log.e(TAG, "Failed to enable SDK mode for $deviceId", error) }
+        )
     } catch (polarInvalidArgument: PolarInvalidArgument) {
       Log.e(TAG, "Failed to enable SDK mode on device. Reason $polarInvalidArgument ")
     }
@@ -149,7 +156,11 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
   override fun disableSdkMode(deviceId: String) {
     Log.e(TAG, "Disable SDK Mode device: $deviceId ")
     try {
-      api.disableSDKMode(deviceId)
+      rxCompletable { api.disableSDKMode(deviceId) }
+        .subscribe(
+          { Log.d(TAG, "SDK mode disabled for $deviceId") },
+          { error -> Log.e(TAG, "Failed to disable SDK mode for $deviceId", error) }
+        )
     } catch (polarInvalidArgument: PolarInvalidArgument) {
       Log.e(TAG, "Failed to disable SDK mode on device. Reason $polarInvalidArgument ")
     }
@@ -183,32 +194,25 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
       )
 
       // Secret Key is optional, can be implemented if needed, currently set to null
-      api.setOfflineRecordingTrigger(deviceId, triggerSettings, recordingKey)
+      rxCompletable { api.setOfflineRecordingTrigger(deviceId, triggerSettings, recordingKey) }
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           {
             Log.d(TAG, "Offline Recording Trigger set successfully for device: $deviceId")
+            rxSingle { api.getOfflineRecordingTriggerSetup(deviceId) }
+              .observeOn(AndroidSchedulers.mainThread())
+              .subscribe(
+                { trigger ->
+                  Log.d(TAG, "Offline recording trigger fetched: ${trigger.triggerMode}, ${trigger.triggerFeatures}")
+                },
+                { error -> Log.e(TAG, "Error fetching trigger for $deviceId", error) }
+              )
           },
           { error ->
             Log.e(TAG, "Failed to set trigger: ${error.localizedMessage}", error)
           }
         )
 
-      // Check if changes has been applied
-      api.getOfflineRecordingTriggerSetup(deviceId)
-        .observeOn(AndroidSchedulers.mainThread())
-        .subscribe(
-          { trigger: PolarOfflineRecordingTrigger ->
-            // Success callback
-            Log.d(TAG, "Offline recording trigger fetched successfully")
-            Log.d(TAG, "Trigger ID: ${trigger.triggerMode}")
-            Log.d(TAG, "Trigger Features: ${trigger.triggerFeatures}")
-          },
-          { error: Throwable ->
-            // Error callback
-            Log.e("PolarTrigger", "Error fetching trigger: ${error.localizedMessage}", error)
-          }
-        )
     } catch (polarInvalidArgument: PolarInvalidArgument) {
       Log.e(TAG, "Failed to set Offline Recording Trigger on device. Reason $polarInvalidArgument ")
     }
@@ -217,7 +221,8 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
   override fun fetchOfflineRecordings(deviceId: String, promise: Promise) {
     try {
       val array: WritableArray = Arguments.createArray()
-      api.listOfflineRecordings(deviceId)
+      rxSingle { listOfflineRecordings(deviceId) }
+        .flattenAsFlowable { it }
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           { polarOfflineRecordingEntry: PolarOfflineRecordingEntry ->
@@ -250,283 +255,169 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
   }
 
   override fun startOfflineRecording(deviceId: String, features: ReadableArray, promise: Promise) {
-    // Convert ReadableArray to List<String>
-    val featureList = List(features.size()) { index -> features.getString(index).orEmpty() }
-    val polarSensorSettings = buildTriggerFeatures(features);
-    try {
-      for (feature in featureList) {
-        when (feature) {
-          "OfflineHR" -> {
-            Log.d(TAG, "Start OfflineHR Recording")
-            startPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.HR,
-              polarSensorSettings[PolarBleApi.PolarDeviceDataType.HR], promise)
-          }
-          "OfflineACC" -> {
-            Log.d(TAG, "Start OfflineACC Recording")
-            startPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.ACC,
-              polarSensorSettings[PolarBleApi.PolarDeviceDataType.ACC], promise)
-          }
-          "OfflineGYR" -> {
-            Log.d(TAG, "Start OfflineGYR Recording")
-            startPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.GYRO,
-              polarSensorSettings[PolarBleApi.PolarDeviceDataType.GYRO], promise)
-          }
-          "OfflinePPG" -> {
-            Log.d(TAG, "Start OfflinePPG Recording")
-            startPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.PPG,
-              polarSensorSettings[PolarBleApi.PolarDeviceDataType.PPG], promise)
-          }
-          "OfflineMAG" -> {
-            Log.d(TAG, "Start OfflineMAG Recording")
-            startPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.MAGNETOMETER,
-              polarSensorSettings[PolarBleApi.PolarDeviceDataType.MAGNETOMETER], promise)
-          }
-          "OfflinePPI" -> {
-            Log.d(TAG, "Start OfflinePPI Recording")
-            startPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.PPI,
-              polarSensorSettings[PolarBleApi.PolarDeviceDataType.PPI], promise)
-          }
-          else -> {
-            Log.d(TAG, "Unknown feature: $feature")
-          }
-        }
-      }
-    } catch (polarInvalidArgument: PolarInvalidArgument) {
-      Log.e(TAG, "Failed to start offline recording. Reason $polarInvalidArgument ")
+    val settings = buildTriggerFeatures(features)
+    runRecordingCommands(settings, promise, "start") { type, setting ->
+      api.startOfflineRecording(deviceId, type, setting, recordingKey)
     }
   }
 
   override fun stopOfflineRecording(deviceId: String, features: ReadableArray, promise: Promise) {
-    // Convert ReadableArray to List<String>
-    val featureList = List(features.size()) { index -> features.getString(index).orEmpty() }
-    try {
-      for (feature in featureList) {
-        when (feature) {
-          "OfflineHR" -> {
-            Log.d(TAG, "STOP OfflineHR Recording")
-            stopPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.HR, promise)
-          }
-
-          "OfflineACC" -> {
-            Log.d(TAG, "STOP OfflineACC Recording")
-            stopPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.ACC, promise)
-          }
-
-          "OfflineGYR" -> {
-            Log.d(TAG, "STOP OfflineGYR Recording")
-            stopPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.GYRO, promise)
-          }
-
-          "OfflinePPG" -> {
-            Log.d(TAG, "STOP OfflineGYR Recording")
-            stopPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.PPG, promise)
-          }
-
-          "OfflineMAG" -> {
-            Log.d(TAG, "STOP OfflineMAG Recording")
-            stopPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.MAGNETOMETER, promise)
-          }
-
-          "OfflinePPI" -> {
-            Log.d(TAG, "STOP OfflinePPI Recording")
-            stopPolarOfflineRecording(deviceId, PolarBleApi.PolarDeviceDataType.PPI, promise)
-          }
-          else -> {
-            Log.d(TAG, "Unknown feature: $feature")
-          }
-        }
-      }
-    } catch (polarInvalidArgument: PolarInvalidArgument) {
-      Log.e(TAG, "Failed to stop offline recording. Reason $polarInvalidArgument ")
+    val settings = buildTriggerFeatures(features)
+    runRecordingCommands(settings, promise, "stop") { type, _ ->
+      api.stopOfflineRecording(deviceId, type)
     }
   }
 
-  private fun startPolarOfflineRecording(deviceId: String, recordingDataType: PolarBleApi.PolarDeviceDataType,
-                                         sensorSetting: PolarSensorSetting?,
-                                         promise: Promise){
-    val map: WritableMap = Arguments.createMap()
-    api.startOfflineRecording(deviceId, recordingDataType, sensorSetting, recordingKey)
-      .subscribe(
-      {
-        Log.d(TAG, "START offline ${recordingDataType} recording completed")
-        map.putString("result", "completed");
-        promise.resolve(map)
-      },
-      { throwable: Throwable ->
-        Log.e(TAG, "" + throwable.toString())
-        promise.reject("error", "Failed to start offline ${recordingDataType} recording", throwable)
-      }
-    )
-  }
-
-  private fun stopPolarOfflineRecording(deviceId: String, recordingDataType: PolarBleApi.PolarDeviceDataType,
-                                        promise: Promise){
-    val map: WritableMap = Arguments.createMap()
-    api.stopOfflineRecording(deviceId, recordingDataType)
-      .subscribe(
-        {
-          Log.d(TAG, "STOP offline ${recordingDataType} recording completed")
-          map.putString("result", "completed");
-          promise.resolve(map)
-        },
-        { throwable: Throwable ->
-          Log.e(TAG, "" + throwable.toString())
-          promise.reject("error", "Failed to stop offline ${recordingDataType} recording", throwable)
+  private fun runRecordingCommands(
+    settings: Map<PolarBleApi.PolarDeviceDataType, PolarSensorSetting?>,
+    promise: Promise,
+    action: String,
+    command: suspend (PolarBleApi.PolarDeviceDataType, PolarSensorSetting?) -> Unit
+  ) {
+    rxCompletable {
+      var firstFailure: Exception? = null
+      for ((type, setting) in settings) {
+        try {
+          command(type, setting)
+          Log.d(TAG, "Offline recording $action completed for $type")
+        } catch (error: CancellationException) {
+          throw error
+        } catch (error: Exception) {
+          Log.e(TAG, "Failed to $action offline recording for $type", error)
+          if (firstFailure == null) firstFailure = error
         }
+      }
+      firstFailure?.let { throw it }
+    }.observeOn(AndroidSchedulers.mainThread())
+      .subscribe(
+        { promise.resolve(Arguments.createMap().apply { putString("result", "completed") }) },
+        { error -> promise.reject("error", "Failed to $action offline recording", error) }
       )
   }
 
-  override fun downloadOfflineRecordings(deviceId: String){
-    try {
-      api.listOfflineRecordings(deviceId)
-        .observeOn(AndroidSchedulers.mainThread())
-        .subscribe(
-          { polarOfflineRecordingEntry: PolarOfflineRecordingEntry ->
-            Log.d(TAG, "next: ${polarOfflineRecordingEntry.date} path: ${polarOfflineRecordingEntry.path}, size: ${polarOfflineRecordingEntry.size}")
+  override fun downloadOfflineRecordings(deviceId: String) {
+    rxCompletable(Dispatchers.Main) {
+      for (entry in listOfflineRecordings(deviceId)) {
+        try {
+          val recording = fileTransferMutex.withLock {
+            api.getOfflineRecord(deviceId, entry, recordingKey)
+          }
+          Log.d(TAG, "Recording ${entry.path} downloaded. Size: ${entry.size}")
+          emitOfflineRecording(recording)
+        } catch (error: CancellationException) {
+          throw error
+        } catch (error: Exception) {
+          Log.e(TAG, "Failed to download recording ${entry.path}", error)
+        }
+      }
+    }.subscribe(
+      { Log.d(TAG, "Download recordings complete") },
+      { error -> Log.e(TAG, "Failed to list recordings for download", error) }
+    )
+  }
 
-            api.getOfflineRecord(deviceId, polarOfflineRecordingEntry, recordingKey)
-              // If no secret key was used:
-              // api.getOfflineRecord(deviceId, offlineEntry)
-              .subscribe(
-                {
-                  Log.d(TAG, "Recording ${polarOfflineRecordingEntry.path} downloaded. Size: ${polarOfflineRecordingEntry.size}")
-                  when (it) {
-                    is PolarOfflineRecordingData.HrOfflineRecording -> {
-                      Log.d(TAG, "HR Offline Recording started at ${it.startTime
-                        .toInstant(ZoneOffset.UTC)
-                        .toEpochMilli()}")
-                      var index = 0;
-                      val intervalInMs = 1000; // 1Hz
-                      val firstSampleDateUTC = it.startTime
-                        .toInstant(ZoneOffset.UTC)
-                        .toEpochMilli() + intervalInMs
-                      for (sample in it.data.samples) {
-                        val unixTimestamp = firstSampleDateUTC + intervalInMs * index++;
-                        val timestamp = Instant.ofEpochMilli(unixTimestamp)
-                        Log.d(TAG, "HR data: ${timestamp} hr: ${sample.hr} correctedHr: ${sample.correctedHr} ppgQuality: ${sample.ppgQuality} entry $index of ${it.data.samples.size}")
+  private fun emitOfflineRecording(recording: PolarOfflineRecordingData) {
+    when (recording) {
+      is PolarOfflineRecordingData.HrOfflineRecording -> {
+        Log.d(TAG, "HR Offline Recording started at ${recording.startTime
+          .toInstant(ZoneOffset.UTC)
+          .toEpochMilli()}")
+        var index = 0;
+        val intervalInMs = 1000; // 1Hz
+        val firstSampleDateUTC = recording.startTime
+          .toInstant(ZoneOffset.UTC)
+          .toEpochMilli() + intervalInMs
+        for (sample in recording.data.samples) {
+          val unixTimestamp = firstSampleDateUTC + intervalInMs * index++;
+          val timestamp = Instant.ofEpochMilli(unixTimestamp)
+          Log.d(TAG, "HR data: ${timestamp} hr: ${sample.hr} correctedHr: ${sample.correctedHr} ppgQuality: ${sample.ppgQuality} entry $index of ${recording.data.samples.size}")
 
-                        val event: WritableMap = Arguments.createMap()
-                        event.putString("data", OfflineRecording.HR.name)
-                        event.putInt("hr", sample.hr)
-                        event.putInt("correctedHr", sample.correctedHr)
-                        event.putInt("ppgQuality", sample.ppgQuality)
-                        event.putDouble("size", it.data.samples.size.toDouble()) // Use to track data transfer progress
-                        event.putDouble("timestamp", unixTimestamp.toDouble())
-                        sendEvent("PolarOfflineRecording", event)
-                      }
-                    }
-                    is PolarOfflineRecordingData.AccOfflineRecording -> {
-                      Log.d(TAG, "ACC Offline Recording started at ${it.startTime.toInstant(ZoneOffset.UTC)
-                        .toEpochMilli()}")
-                      var index = 0;
-                      for (sample in it.data.samples) {
-                        Log.d(TAG, "ACC data: time: ${sample.timeStamp} X: ${sample.x} Y: ${sample.y} Z: ${sample.z} entry ${++index} of ${it.data.samples.size}")
+          val event: WritableMap = Arguments.createMap()
+          event.putString("data", OfflineRecording.HR.name)
+          event.putInt("hr", sample.hr)
+          event.putInt("correctedHr", sample.correctedHr)
+          event.putInt("ppgQuality", sample.ppgQuality)
+          event.putDouble("size", recording.data.samples.size.toDouble()) // Use to track data transfer progress
+          event.putDouble("timestamp", unixTimestamp.toDouble())
+          sendEvent("PolarOfflineRecording", event)
+        }
+      }
+      is PolarOfflineRecordingData.AccOfflineRecording -> {
+        Log.d(TAG, "ACC Offline Recording started at ${recording.startTime.toInstant(ZoneOffset.UTC)
+          .toEpochMilli()}")
+        var index = 0;
+        for (sample in recording.data.samples) {
+          Log.d(TAG, "ACC data: time: ${sample.timeStamp} X: ${sample.x} Y: ${sample.y} Z: ${sample.z} entry ${++index} of ${recording.data.samples.size}")
 
-                        val event: WritableMap = Arguments.createMap()
-                        event.putString("data", OfflineRecording.ACC.name)
-                        event.putInt("accX", sample.x)
-                        event.putInt("accY", sample.y)
-                        event.putInt("accZ", sample.z)
-                        event.putDouble("size", it.data.samples.size.toDouble())
-                        event.putDouble("timestamp", sample.timeStamp.toDouble())
-                        sendEvent("PolarOfflineRecording", event)
-                      }
-                    }
-                    is PolarOfflineRecordingData.GyroOfflineRecording -> {
-                      Log.d(TAG, "GYRO Offline Recording started at ${it.startTime.toInstant(ZoneOffset.UTC)
-                        .toEpochMilli()}")
-                      var index = 0;
-                      for (sample in it.data.samples) {
-                        Log.d(TAG, "GYRO data: ${sample.timeStamp} X: ${sample.x} Y: ${sample.y} Z: ${sample.z} entry ${++index} of ${it.data.samples.size}")
+          val event: WritableMap = Arguments.createMap()
+          event.putString("data", OfflineRecording.ACC.name)
+          event.putInt("accX", sample.x)
+          event.putInt("accY", sample.y)
+          event.putInt("accZ", sample.z)
+          event.putDouble("size", recording.data.samples.size.toDouble())
+          event.putDouble("timestamp", sample.timeStamp.toDouble())
+          sendEvent("PolarOfflineRecording", event)
+        }
+      }
+      is PolarOfflineRecordingData.GyroOfflineRecording -> {
+        Log.d(TAG, "GYRO Offline Recording started at ${recording.startTime.toInstant(ZoneOffset.UTC)
+          .toEpochMilli()}")
+        var index = 0;
+        for (sample in recording.data.samples) {
+          Log.d(TAG, "GYRO data: ${sample.timeStamp} X: ${sample.x} Y: ${sample.y} Z: ${sample.z} entry ${++index} of ${recording.data.samples.size}")
 
-                        val event: WritableMap = Arguments.createMap()
-                        event.putString("data", OfflineRecording.GYRO.name)
-                        event.putString("gyrX", "${sample.x}")
-                        event.putString("gyrY", "${sample.y}")
-                        event.putString("gyrZ", "${sample.z}")
-                        event.putDouble("size", it.data.samples.size.toDouble())
-                        event.putDouble("timestamp", sample.timeStamp.toDouble())
-                        sendEvent("PolarOfflineRecording", event)
-                      }
-                    }
-                    is PolarOfflineRecordingData.PpgOfflineRecording -> {
-                      Log.d(TAG, "PPG Offline Recording started at ${it.startTime.toInstant(ZoneOffset.UTC)
-                        .toEpochMilli()}")
-                      var index = 0;
-                      for (sample in it.data.samples) {
-                        Log.d(TAG, "PPG data: ${sample.timeStamp} ppg0 ${sample.channelSamples[0]} ppg1 ${sample.channelSamples[1]} ppg2 ${sample.channelSamples[2]} ambient ${sample.channelSamples[3]} entry ${++index} of ${it.data.samples.size}")
+          val event: WritableMap = Arguments.createMap()
+          event.putString("data", OfflineRecording.GYRO.name)
+          event.putString("gyrX", "${sample.x}")
+          event.putString("gyrY", "${sample.y}")
+          event.putString("gyrZ", "${sample.z}")
+          event.putDouble("size", recording.data.samples.size.toDouble())
+          event.putDouble("timestamp", sample.timeStamp.toDouble())
+          sendEvent("PolarOfflineRecording", event)
+        }
+      }
+      is PolarOfflineRecordingData.PpgOfflineRecording -> {
+        Log.d(TAG, "PPG Offline Recording started at ${recording.startTime.toInstant(ZoneOffset.UTC)
+          .toEpochMilli()}")
+        var index = 0;
+        for (sample in recording.data.samples) {
+          Log.d(TAG, "PPG data: ${sample.timeStamp} ppg0 ${sample.channelSamples[0]} ppg1 ${sample.channelSamples[1]} ppg2 ${sample.channelSamples[2]} ambient ${sample.channelSamples[3]} entry ${++index} of ${recording.data.samples.size}")
 
-                        val event: WritableMap = Arguments.createMap()
-                        event.putString("data", OfflineRecording.PPG.name)
-                        event.putString("ppg0", "${sample.channelSamples[0]}")
-                        event.putString("ppg1", "${sample.channelSamples[1]}")
-                        event.putString("ppg2", "${sample.channelSamples[2]}")
-                        event.putString("ambient", "${sample.channelSamples[3]}")
-                        event.putDouble("size", it.data.samples.size.toDouble())
-                        event.putDouble("timestamp", sample.timeStamp.toDouble())
-                        sendEvent("PolarOfflineRecording", event)
-                      }
-                    }
-                    else -> {
-                      Log.d(TAG, "Recording type is not yet implemented")
-                    }
-                  }
-                }
-              )
-          },
-          { error: Throwable -> Log.e(TAG, "Failed to list recordings: $error") },
-          { Log.d(TAG, "list recordings complete") }
-        )
-    } catch(polarInvalidArgument: PolarInvalidArgument){
-      Log.e(TAG, "Failed to fetch offline recordings. Reason $polarInvalidArgument ")
+          val event: WritableMap = Arguments.createMap()
+          event.putString("data", OfflineRecording.PPG.name)
+          event.putString("ppg0", "${sample.channelSamples[0]}")
+          event.putString("ppg1", "${sample.channelSamples[1]}")
+          event.putString("ppg2", "${sample.channelSamples[2]}")
+          event.putString("ambient", "${sample.channelSamples[3]}")
+          event.putDouble("size", recording.data.samples.size.toDouble())
+          event.putDouble("timestamp", sample.timeStamp.toDouble())
+          sendEvent("PolarOfflineRecording", event)
+        }
+      }
+      else -> {
+        Log.d(TAG, "Recording type is not yet implemented")
+      }
     }
   }
 
-  override fun deleteAllOfflineRecordings(deviceId: String){
-    val entryCache: MutableMap<String, MutableList<PolarOfflineRecordingEntry>> = mutableMapOf()
-    var deleteEntryCount = AtomicInteger(0)
-    try {
-      api.listOfflineRecordings(deviceId)
-        .observeOn(AndroidSchedulers.mainThread())
-        .doOnSubscribe {
-          entryCache[deviceId] = mutableListOf()
+  override fun deleteAllOfflineRecordings(deviceId: String) {
+    rxCompletable {
+      val entries = listOfflineRecordings(deviceId)
+      var deleted = 0
+      for (entry in entries) {
+        try {
+          fileTransferMutex.withLock { api.removeOfflineRecord(deviceId, entry) }
+          Log.d(TAG, "Recording file ${++deleted} out of ${entries.size} deleted")
+        } catch (error: CancellationException) {
+          throw error
+        } catch (error: Exception) {
+          Log.e(TAG, "Failed to delete recording ${entry.path}", error)
         }
-        .map {
-          entryCache[deviceId]?.add(it)
-          it
-        }
-        .subscribe(
-          { polarOfflineRecordingEntry: PolarOfflineRecordingEntry ->
-            // Fetch record file
-            Log.d(
-              TAG,
-              "next: ${polarOfflineRecordingEntry.date} path: ${polarOfflineRecordingEntry.path}, size: ${polarOfflineRecordingEntry.size}"
-            )
-
-            // Delete record file
-            try {
-              api.removeOfflineRecord(deviceId, polarOfflineRecordingEntry)
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(
-                  {
-                    Log.d(TAG, "Recording file ${deleteEntryCount.incrementAndGet()} out of ${entryCache[deviceId]?.size} deleted")
-                  },
-                  { error ->
-                    val errorString = "Recording file deletion failed: $error"
-                    Log.e(TAG, errorString)
-                  }
-                )
-
-            } catch (e: Exception) {
-              Log.e(TAG, "Delete offline recording failed on entry ...", e)
-            }
-          },
-          { error: Throwable -> Log.e(TAG, "Failed to list recordings: $error") },
-          { Log.d(TAG, "delete all recordings complete") }
-        )
-    } catch(polarInvalidArgument: PolarInvalidArgument){
-      Log.e(TAG, "Failed to delete all offline recordings. Reason $polarInvalidArgument ")
-    }
+      }
+    }.subscribe(
+      { Log.d(TAG, "Delete all recordings complete") },
+      { error -> Log.e(TAG, "Failed to list recordings for deletion", error) }
+    )
   }
 
   // Sets the date time on the Polar device
@@ -534,7 +425,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     val now = LocalDateTime.now(ZoneOffset.UTC)
     Log.e(TAG, "Set device: $deviceId time to ${now}")
     try {
-      api.setLocalTime(deviceId, now)
+      rxCompletable { fileTransferMutex.withLock { api.setLocalTime(deviceId, now) } }
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           {
@@ -550,7 +441,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun getDeviceTime(deviceId: String, promise: Promise) {
     Log.e(TAG, "Get Devices Time")
-    api.getLocalTime(deviceId)
+    rxSingle { fileTransferMutex.withLock { api.getLocalTime(deviceId) } }
       .observeOn(AndroidSchedulers.mainThread())
       .subscribe(
         { calendar ->
@@ -573,7 +464,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun getDiskSpace(deviceId: String, promise: Promise) {
     Log.e(TAG, "Get Disk Space")
-    api.getDiskSpace(deviceId)
+    rxSingle { fileTransferMutex.withLock { api.getDiskSpace(deviceId) } }
       .observeOn(AndroidSchedulers.mainThread())
       .subscribe(
         { diskSpace ->
@@ -594,7 +485,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun doFactoryReset(deviceId: String) {
     try {
-      api.doFactoryReset(deviceId, preservePairingInformation = true)
+      rxCompletable { fileTransferMutex.withLock { api.doFactoryReset(deviceId, preservePairingInformation = true) } }
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           {
@@ -611,7 +502,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     Log.e(TAG, "Scan Devices")
     val isDisposed = scanDisposable?.isDisposed ?: true
     if (isDisposed) {
-      scanDisposable = api.searchForDevice()
+      scanDisposable = api.searchForDevice().asFlowable()
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(
           { polarDeviceInfo: PolarDeviceInfo ->

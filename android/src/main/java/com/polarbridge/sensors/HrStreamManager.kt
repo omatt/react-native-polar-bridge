@@ -9,6 +9,7 @@ import com.polar.sdk.api.model.PolarHrData
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.rx3.asFlowable
 
 class HrStreamManager(
   private val api: PolarBleApi,
@@ -25,7 +26,7 @@ class HrStreamManager(
 
     try {
       if (isDisposed) {
-        hrDisposable = api.startHrStreaming(deviceId)
+        hrDisposable = api.startHrStreaming(deviceId).asFlowable()
           .flatMapIterable { hrData ->
             hrData.samples.map { sample ->
               HrSampleWithTimestamp(
