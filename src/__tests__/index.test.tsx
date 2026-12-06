@@ -1,6 +1,8 @@
 import nativeBridge from '../NativePolarBridge';
 import {
   connectToDevice,
+  downloadOfflineRecording,
+  fetchOfflineRecording,
   fetchAccData,
   fetchGyrData,
   fetchHrData,
@@ -17,6 +19,8 @@ jest.mock('../NativePolarBridge', () => ({
   __esModule: true,
   default: {
     connectToDevice: jest.fn(),
+    downloadOfflineRecording: jest.fn(),
+    fetchOfflineRecordings: jest.fn(),
     fetchAccData: jest.fn(),
     fetchGyrData: jest.fn(),
     fetchHrData: jest.fn(),
@@ -67,4 +71,38 @@ it('forwards recording features and propagates a native failure', async () => {
     'OfflineHR',
     'OfflineACC',
   ]);
+});
+
+it('downloads a listed recording to the default or specified destination', async () => {
+  const entry = { path: '/HR.REC', recTimestamp: 123, size: 456 };
+  bridge.fetchOfflineRecordings.mockResolvedValueOnce([entry]);
+  bridge.downloadOfflineRecording.mockResolvedValueOnce(
+    '/private/recording.json'
+  );
+  bridge.downloadOfflineRecording.mockResolvedValueOnce(
+    '/custom/recording.json'
+  );
+
+  await expect(fetchOfflineRecording('device')).resolves.toEqual([entry]);
+  expect(bridge.fetchOfflineRecordings).toHaveBeenCalledWith('device');
+  await expect(downloadOfflineRecording('device', entry.path)).resolves.toBe(
+    '/private/recording.json'
+  );
+  await expect(
+    downloadOfflineRecording('device', entry.path, '/custom/recording.json')
+  ).resolves.toBe('/custom/recording.json');
+  expect(bridge.downloadOfflineRecording.mock.calls).toEqual([
+    ['device', entry.path, null],
+    ['device', entry.path, '/custom/recording.json'],
+  ]);
+});
+
+it('propagates an interrupted download rejection', async () => {
+  const failure = Object.assign(new Error('Device disconnected'), {
+    code: 'DEVICE_DISCONNECTED',
+  });
+  bridge.downloadOfflineRecording.mockRejectedValueOnce(failure);
+  await expect(downloadOfflineRecording('device', '/HR.REC')).rejects.toBe(
+    failure
+  );
 });

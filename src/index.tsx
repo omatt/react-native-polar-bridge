@@ -89,6 +89,20 @@ export function fetchOfflineRecordings(deviceId: string) {
   return PolarBridge.fetchOfflineRecordings(deviceId);
 }
 
+export const fetchOfflineRecording = fetchOfflineRecordings;
+
+export function downloadOfflineRecording(
+  deviceId: string,
+  recordingPath: string,
+  destinationPath?: string | null
+) {
+  return PolarBridge.downloadOfflineRecording(
+    deviceId,
+    recordingPath,
+    destinationPath ?? null
+  );
+}
+
 export function downloadOfflineRecordings(deviceId: string) {
   return PolarBridge.downloadOfflineRecordings(deviceId);
 }

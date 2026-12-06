@@ -32,7 +32,8 @@ Supported Functions
 | startOfflineRecording      |✅|❌|
 | stopOfflineRecording       |✅|❌|
 | setPolarRecordingTrigger   |✅|❌|
-| fetchOfflineRecordings     |⚠️|❌|
+| fetchOfflineRecordings     |✅|❌|
+| downloadOfflineRecording   |✅|❌|
 | downloadOfflineRecordings  |⚠️|❌|
 | deleteAllOfflineRecordings |✅|❌|
 
@@ -277,6 +278,20 @@ fetchOfflineRecordings(connectedDeviceId)
   });
 });
 ```
+
+### Download an Offline Recording on Android
+
+Pass the `path` returned by `fetchOfflineRecordings` to download that recording. The promise resolves to the absolute path of a JSON file containing the recording metadata and samples. If you omit the destination, the bridge creates a file in the app’s private `polar-recordings` directory. You can also supply an absolute file path writable by the app. A successful download replaces any existing file at that path.
+
+```js
+const [recording] = await fetchOfflineRecordings(deviceId);
+if (recording) {
+  const localPath = await downloadOfflineRecording(deviceId, recording.path);
+  console.log(localPath);
+}
+```
+
+If BLE disconnects during download, the bridge waits up to 15 seconds for the offline recording service to be ready and retries the recording from the beginning once. If reconnection times out or the retry disconnects, the promise rejects with `DEVICE_DISCONNECTED`. After reconnecting, call again with the same recording path. An interrupted download leaves any existing destination file intact.
 
 ### SDK Mode
 

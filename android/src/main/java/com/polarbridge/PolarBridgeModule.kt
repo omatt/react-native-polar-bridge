@@ -14,9 +14,12 @@ import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import com.polar.androidcommunications.api.ble.model.DisInfo
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
+import java.io.File
+import java.io.IOException
 import java.time.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.rx3.asFlowable
 import kotlinx.coroutines.rx3.rxCompletable
 import kotlinx.coroutines.rx3.rxSingle
@@ -215,39 +218,70 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
   }
 
   override fun fetchOfflineRecordings(deviceId: String, promise: Promise) {
-    try {
-      val array: WritableArray = Arguments.createArray()
-      rxSingle { listOfflineRecordings(deviceId) }
-        .flattenAsFlowable { it }
-        .observeOn(AndroidSchedulers.mainThread())
-        .subscribe(
-          { polarOfflineRecordingEntry: PolarOfflineRecordingEntry ->
-            Log.d(
-              TAG,
-              "next: ${polarOfflineRecordingEntry.date} path: ${polarOfflineRecordingEntry.path}, size: ${polarOfflineRecordingEntry.size}"
-            )
+    rxSingle {
+      val entries = listOfflineRecordings(deviceId)
+      Arguments.createArray().apply {
+        entries.forEach { entry ->
+          pushMap(Arguments.createMap().apply {
+            putDouble("recTimestamp", entry.date.toInstant(ZoneOffset.UTC).toEpochMilli().toDouble())
+            putString("path", entry.path)
+            putDouble("size", entry.size.toDouble())
+          })
+        }
+      }
+    }.subscribe(
+      { promise.resolve(it) },
+      { rejectOfflineTransfer(promise, "FETCH_RECORDING_ERROR", it) }
+    )
+  }
 
-            val map: WritableMap = Arguments.createMap()
-            map.putDouble("recTimestamp", polarOfflineRecordingEntry.date
-              .toInstant(ZoneOffset.UTC)
-              .toEpochMilli().toDouble())
-            map.putString("path", polarOfflineRecordingEntry.path)
-            map.putDouble("size", polarOfflineRecordingEntry.size.toDouble())
-            array.pushMap(map)
-          },
-          { error: Throwable ->
-            Log.e(TAG, "Failed to list recordings: $error")
-            promise.reject("FETCH_RECORDING_ERROR", "Failed to fetch offline recordings", error)
-          },
-          {
-            Log.d(TAG, "List recordings complete")
-            promise.resolve(array)
-          }
-        )
-    } catch (polarInvalidArgument: PolarInvalidArgument) {
-      Log.e(TAG, "Failed to fetch offline recordings. Reason $polarInvalidArgument ")
-      promise.reject("INVALID_ARGUMENT", "Invalid device ID", polarInvalidArgument)
+  override fun downloadOfflineRecording(
+    deviceId: String,
+    recordingPath: String,
+    destinationPath: String?,
+    promise: Promise
+  ) {
+    rxSingle {
+      require(recordingPath.isNotBlank()) { "A recording path is required" }
+      val destination = offlineRecordingDestination(reactContext.filesDir, destinationPath)
+      val (entry, recording) = retryOfflineTransfer(
+        isReady = {
+          api.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_OFFLINE_RECORDING)
+        }
+      ) {
+        val entry = findOfflineRecording(listOfflineRecordings(deviceId), recordingPath)
+        entry to fileTransfers.run { api.getOfflineRecord(deviceId, entry, recordingKey) }
+      }
+      withContext(Dispatchers.IO) {
+        try {
+          writeOfflineFile(destination) { writer -> writeOfflineRecording(writer, entry, recording) }
+        } catch (error: IOException) {
+          throw OfflineRecordingFileError(destination, error)
+        } catch (error: SecurityException) {
+          throw OfflineRecordingFileError(destination, error)
+        }
+      }
+      destination.absolutePath
+    }.subscribe(
+      { promise.resolve(it) },
+      { rejectOfflineTransfer(promise, "DOWNLOAD_RECORDING_ERROR", it) }
+    )
+  }
+
+  private fun rejectOfflineTransfer(promise: Promise, fallbackCode: String, error: Throwable) {
+    val code = when {
+      isOfflineDisconnect(error) -> "DEVICE_DISCONNECTED"
+      error is OfflineRecordingNotFound -> "RECORDING_NOT_FOUND"
+      error is PolarInvalidArgument || error is IllegalArgumentException -> "INVALID_ARGUMENT"
+      error is OfflineRecordingFileError -> "DOWNLOAD_FILE_ERROR"
+      else -> fallbackCode
     }
+    val message = if (code == "DEVICE_DISCONNECTED") {
+      "Polar device disconnected. Reconnect and retry the offline recording operation."
+    } else {
+      error.message ?: "Offline recording operation failed"
+    }
+    promise.reject(code, message, error)
   }
 
   override fun startOfflineRecording(deviceId: String, features: ReadableArray, promise: Promise) {
