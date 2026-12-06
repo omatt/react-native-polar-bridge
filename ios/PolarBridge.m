@@ -32,6 +32,29 @@ RCT_EXTERN_METHOD(getDeviceTime:(NSString *)deviceId
 RCT_EXTERN_METHOD(getDiskSpace:(NSString *)deviceId
                  resolver:(RCTPromiseResolveBlock)resolve
                  rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(startOfflineRecording:(NSString *)deviceId
+                 features:(NSArray *)features
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(stopOfflineRecording:(NSString *)deviceId
+                 features:(NSArray *)features
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(setPolarRecordingTrigger:(NSString *)deviceId
+                 recordingMode:(double)recordingMode
+                 features:(NSArray *)features)
+RCT_EXTERN_METHOD(fetchOfflineRecordings:(NSString *)deviceId
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(downloadOfflineRecording:(NSString *)deviceId
+                 recordingPath:(NSString *)recordingPath
+                 destinationPath:(nullable NSString *)destinationPath
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(downloadAllOfflineRecordings:(NSString *)deviceId
+                 destinationPath:(nullable NSString *)destinationPath
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(doFactoryReset:(NSString *)deviceId)
 
 @end

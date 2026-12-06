@@ -1,4 +1,5 @@
 import CoreBluetooth
+import CryptoKit
 import PolarBleSdk
 import React
 
@@ -17,6 +18,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
     private var pendingResolver: RCTPromiseResolveBlock?
     private var pendingRejecter: RCTPromiseRejectBlock?
 
+    private var offlineOperation: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private let runtime: PolarStreamRuntime
 
@@ -282,6 +284,245 @@ class PolarBridge: RCTEventEmitter, ObservableObject
                 NSLog("Get disk space failed: \(error.localizedDescription)")
                 reject("GET_DISK_SPACE_ERROR", "Failed to get device disk space", error)
             }
+        }
+    }
+
+    @objc(startOfflineRecording:features:resolver:rejecter:)
+    func startOfflineRecording(_ deviceId: String, features: [String],
+                               resolver resolve: @escaping RCTPromiseResolveBlock,
+                               rejecter reject: @escaping RCTPromiseRejectBlock) {
+        runRecordingCommands(features, action: "start", resolve: resolve, reject: reject) { api, type, settings in
+            try await api.startOfflineRecording(deviceId, feature: type, settings: settings,
+                                                secret: Self.offlineRecordingSecret())
+        }
+    }
+
+    @objc(stopOfflineRecording:features:resolver:rejecter:)
+    func stopOfflineRecording(_ deviceId: String, features: [String],
+                              resolver resolve: @escaping RCTPromiseResolveBlock,
+                              rejecter reject: @escaping RCTPromiseRejectBlock) {
+        runRecordingCommands(features, action: "stop", resolve: resolve, reject: reject) { api, type, _ in
+            try await api.stopOfflineRecording(deviceId, feature: type)
+        }
+    }
+
+    private func runRecordingCommands(
+        _ features: [String], action: String,
+        resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock,
+        command: @escaping (PolarBleApi, PolarDeviceDataType, PolarSensorSetting?) async throws -> Void
+    ) {
+        enqueueOfflineOperation { api in
+            do {
+                var firstError: Error?
+                for (type, settings) in try Self.offlineSettings(features) {
+                    do {
+                        try await command(api, type, settings)
+                    } catch {
+                        NSLog("PolarBridge: Failed to \(action) offline recording for \(type): \(error)")
+                        firstError = firstError ?? error
+                    }
+                }
+                if let firstError { throw firstError }
+                resolve(["result": "completed"])
+            } catch {
+                reject("error", "Failed to \(action) offline recording", error)
+            }
+        }
+    }
+
+    @objc(setPolarRecordingTrigger:recordingMode:features:)
+    func setPolarRecordingTrigger(_ deviceId: String, recordingMode: Double, features: [String]) {
+        enqueueOfflineOperation { api in
+            do {
+                let mode: PolarOfflineRecordingTriggerMode
+                switch recordingMode.rounded(.towardZero) {
+                case 1: mode = .triggerSystemStart
+                case 2: mode = .triggerExerciseStart
+                default: mode = .triggerDisabled
+                }
+                let settings = try Self.offlineSettings(features)
+                let trigger = PolarOfflineRecordingTrigger(triggerMode: mode,
+                                                           triggerFeatures: Dictionary(uniqueKeysWithValues: settings))
+                try await api.setOfflineRecordingTrigger(deviceId, trigger: trigger, secret: Self.offlineRecordingSecret())
+            } catch {
+                NSLog("PolarBridge: Failed to set offline recording trigger: \(error)")
+            }
+        }
+    }
+
+    @objc(fetchOfflineRecordings:resolver:rejecter:)
+    func fetchOfflineRecordings(_ deviceId: String,
+                                resolver resolve: @escaping RCTPromiseResolveBlock,
+                                rejecter reject: @escaping RCTPromiseRejectBlock) {
+        offlineTransfer("FETCH_RECORDING_ERROR", resolve: resolve, reject: reject) { api in
+            // The SDK parses path dates in the phone's time zone. Android treats them as UTC.
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyyMMddHHmmss"
+            return try await Self.offlineEntries(api, deviceId).map { entry in
+                let components = entry.path.split(separator: "/")
+                let pathDate = components.count >= 6 ? formatter.date(from: String(components[2] + components[4])) : nil
+                let timestamp = (pathDate ?? entry.date).timeIntervalSince1970 * 1000
+                return ["recTimestamp": timestamp.rounded(), "path": entry.path, "size": entry.size] as [String: Any]
+            }
+        }
+    }
+
+    @objc(downloadOfflineRecording:recordingPath:destinationPath:resolver:rejecter:)
+    func downloadOfflineRecording(_ deviceId: String, recordingPath: String, destinationPath: String?,
+                                  resolver resolve: @escaping RCTPromiseResolveBlock,
+                                  rejecter reject: @escaping RCTPromiseRejectBlock) {
+        offlineTransfer("DOWNLOAD_RECORDING_ERROR", resolve: resolve, reject: reject) { api in
+            guard !recordingPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw OfflineTransferError.invalidArgument("A recording path is required")
+            }
+            let destination = try Self.offlineDestination(destinationPath, directory: false)
+            let (entry, recording) = try await Self.retryOfflineTransfer(api, deviceId) {
+                let entries = try await Self.offlineEntries(api, deviceId)
+                guard let entry = entries.first(where: { $0.path == recordingPath }) else {
+                    throw OfflineTransferError.notFound(recordingPath)
+                }
+                return (entry, try await api.getOfflineRecord(deviceId, entry: entry,
+                                                              secret: Self.offlineRecordingSecret()))
+            }
+            try await Self.saveOfflineRecording(entry, recording, to: destination)
+            return destination.path
+        }
+    }
+
+    @objc(downloadAllOfflineRecordings:destinationPath:resolver:rejecter:)
+    func downloadAllOfflineRecordings(_ deviceId: String, destinationPath: String?,
+                                      resolver resolve: @escaping RCTPromiseResolveBlock,
+                                      rejecter reject: @escaping RCTPromiseRejectBlock) {
+        offlineTransfer("DOWNLOAD_RECORDING_ERROR", resolve: resolve, reject: reject) { api in
+            let directory = try Self.offlineDestination(destinationPath, directory: true)
+            let entries = try await Self.retryOfflineTransfer(api, deviceId) {
+                try await Self.offlineEntries(api, deviceId)
+            }
+            var completed: [String] = []
+            var seen = Set<String>()
+            for entry in entries where seen.insert(entry.path).inserted {
+                do {
+                    let recording = try await Self.retryOfflineTransfer(api, deviceId) {
+                        try await api.getOfflineRecord(deviceId, entry: entry, secret: Self.offlineRecordingSecret())
+                    }
+                    let identity = Data("\(deviceId)\u{0}\(entry.path)".utf8)
+                    let name = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+                    let destination = directory.appendingPathComponent(name + ".json", isDirectory: false)
+                    try await Self.saveOfflineRecording(entry, recording, to: destination)
+                    completed.append(destination.path)
+                } catch {
+                    throw OfflineBatchFailure(recordingPath: entry.path, completedPaths: completed, cause: error)
+                }
+            }
+            return completed
+        }
+    }
+
+    private func enqueueOfflineOperation(_ operation: @escaping @MainActor (PolarBleApi) async -> Void) {
+        // Queue bridge calls in invocation order. SDK 8.5 rejects overlapping file operations.
+        DispatchQueue.main.async {
+            let previous = self.offlineOperation
+            self.offlineOperation = Task { @MainActor in
+                await previous?.value
+                await operation(self.runtime.api)
+            }
+        }
+    }
+
+    private func offlineTransfer(
+        _ fallbackCode: String, resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock,
+        operation: @escaping @MainActor (PolarBleApi) async throws -> Any
+    ) {
+        enqueueOfflineOperation { api in
+            do {
+                resolve(try await operation(api))
+            } catch {
+                let batch = error as? OfflineBatchFailure
+                let cause = batch?.cause ?? error
+                let code: String
+                let message: String
+                switch cause {
+                case _ where Self.isOfflineDisconnect(cause):
+                    code = "DEVICE_DISCONNECTED"
+                    message = "Polar device disconnected. Reconnect and retry the offline recording operation."
+                case OfflineTransferError.invalidArgument(let reason), PolarErrors.invalidArgument(let reason):
+                    code = "INVALID_ARGUMENT"
+                    message = reason
+                case OfflineTransferError.notFound(let path):
+                    code = "RECORDING_NOT_FOUND"
+                    message = "Offline recording was not found on the device: \(path)"
+                case OfflineTransferError.file(let path, let failure):
+                    code = "DOWNLOAD_FILE_ERROR"
+                    message = "Could not save offline recording to \(path): \(failure.localizedDescription)"
+                default:
+                    code = fallbackCode
+                    message = String(describing: cause)
+                }
+                if let batch {
+                    let details = NSError(domain: "PolarBridge", code: 0, userInfo: [
+                        "recordingPath": batch.recordingPath, "completedPaths": batch.completedPaths,
+                        NSUnderlyingErrorKey: cause as NSError
+                    ])
+                    reject(code, message, details)
+                } else {
+                    reject(code, message, cause)
+                }
+            }
+        }
+    }
+
+    private static func offlineSettings(_ features: [String]) throws -> [(PolarDeviceDataType, PolarSensorSetting?)] {
+        var seen = Set<String>()
+        return try features.filter { seen.insert($0).inserted }.compactMap { feature in
+            switch feature {
+            case "OfflineHR": return (.hr, nil)
+            case "OfflinePPI": return (.ppi, nil)
+            case "OfflineACC":
+                return (.acc, try PolarSensorSetting([.sampleRate: 52, .resolution: 16, .range: 8, .channels: 3]))
+            case "OfflineGYR":
+                return (.gyro, try PolarSensorSetting([.sampleRate: 52, .resolution: 16, .range: 2000, .channels: 3]))
+            case "OfflinePPG":
+                return (.ppg, try PolarSensorSetting([.sampleRate: 55, .resolution: 22, .channels: 4]))
+            case "OfflineMAG":
+                return (.magnetometer, try PolarSensorSetting([.sampleRate: 10, .resolution: 16, .range: 50, .channels: 3]))
+            default: return nil
+            }
+        }
+    }
+
+    private static func offlineRecordingSecret() throws -> PolarRecordingSecret {
+        // Use the same key as Android so recordings can be downloaded from either platform.
+        try PolarRecordingSecret(key: Data([1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4, 5, 6, 7]))
+    }
+
+    private static func offlineEntries(_ api: PolarBleApi, _ deviceId: String) async throws -> [PolarOfflineRecordingEntry] {
+        var entries: [PolarOfflineRecordingEntry] = []
+        for try await entry in api.listOfflineRecordings(deviceId) { entries.append(entry) }
+        return entries
+    }
+
+    private static func isOfflineDisconnect(_ error: Error) -> Bool {
+        switch error {
+        case PolarErrors.deviceNotConnected, BleGattException.gattDisconnected: return true
+        default: return false
+        }
+    }
+
+    @MainActor
+    private static func retryOfflineTransfer<T>(_ api: PolarBleApi, _ deviceId: String,
+                                                operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch where isOfflineDisconnect(error) {
+            for _ in 0..<60 {
+                if api.isFeatureReady(deviceId, feature: .feature_polar_offline_recording) {
+                    return try await operation()
+                }
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+            throw error
         }
     }
 
