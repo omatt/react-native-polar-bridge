@@ -28,7 +28,7 @@ import {
   OfflineRecordingFeature,
   fetchOfflineRecordings,
   deleteAllOfflineRecordings,
-  downloadOfflineRecordings,
+  downloadAllOfflineRecordings,
   startOfflineRecording,
   stopOfflineRecording,
   getChargerState,
@@ -739,10 +739,12 @@ export default function App() {
         </View>
         <View style={styles.buttonContainer}>
           <Button
-            title='Download Offline Recordings'
+            title='Download All Offline Recordings'
             onPress={() => {
               if (connectedDeviceId != null) {
-                downloadOfflineRecordings(connectedDeviceId);
+                downloadAllOfflineRecordings(connectedDeviceId)
+                  .then((paths) => Alert.alert('Offline recordings', `Downloaded ${paths.length} recording(s).`))
+                  .catch((error: Error) => Alert.alert('Download interrupted', error.message));
               } else {
                 displayDialogNoConnectedDevice();
               }

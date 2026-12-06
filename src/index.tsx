@@ -103,8 +103,14 @@ export function downloadOfflineRecording(
   );
 }
 
-export function downloadOfflineRecordings(deviceId: string) {
-  return PolarBridge.downloadOfflineRecordings(deviceId);
+export function downloadAllOfflineRecordings(
+  deviceId: string,
+  destinationPath?: string | null
+) {
+  return PolarBridge.downloadAllOfflineRecordings(
+    deviceId,
+    destinationPath ?? null
+  );
 }
 
 export function deleteAllOfflineRecordings(deviceId: string) {

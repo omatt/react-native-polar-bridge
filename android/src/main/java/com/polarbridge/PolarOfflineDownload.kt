@@ -9,7 +9,9 @@ import java.io.Writer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -69,5 +71,48 @@ internal fun writeOfflineFile(destination: File, write: (Writer) -> Unit) {
     Files.move(temp.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
   } finally {
     Files.deleteIfExists(temp.toPath())
+  }
+}
+
+internal class OfflineBatchFailure(
+  val recordingPath: String,
+  val completedPaths: List<String>,
+  val failure: Exception
+) : Exception(failure)
+
+internal suspend fun <T> downloadOfflineBatch(
+  directory: File,
+  deviceId: String,
+  isReady: () -> Boolean,
+  list: suspend () -> List<PolarOfflineRecordingEntry>,
+  fetch: suspend (PolarOfflineRecordingEntry) -> T,
+  save: suspend (File, PolarOfflineRecordingEntry, T) -> Unit
+): List<String> {
+  val entries = retryOfflineTransfer(isReady, transfer = list)
+  val completed = mutableListOf<String>()
+  for (entry in entries.distinctBy { it.path }) {
+    try {
+      val recording = retryOfflineTransfer(isReady) { fetch(entry) }
+      val identity = "$deviceId\u0000${entry.path}"
+      val fileName = MessageDigest.getInstance("SHA-256")
+        .digest(identity.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+      val destination = File(directory, "$fileName.json")
+      save(destination, entry, recording)
+      completed.add(destination.absolutePath)
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      throw OfflineBatchFailure(entry.path, completed.toList(), error)
+    }
+  }
+  return completed
+}
+
+internal fun offlineRecordingDirectory(filesDir: File, path: String?): File {
+  if (path == null) return File(filesDir, "polar-recordings")
+  return File(path).also {
+    require(it.isAbsolute && '\u0000' !in path) { "Destination must be an absolute directory path" }
+    require(!it.exists() || it.isDirectory) { "Download destination is not a directory: $path" }
   }
 }

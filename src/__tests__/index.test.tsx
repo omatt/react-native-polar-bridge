@@ -2,6 +2,7 @@ import nativeBridge from '../NativePolarBridge';
 import {
   connectToDevice,
   downloadOfflineRecording,
+  downloadAllOfflineRecordings,
   fetchOfflineRecording,
   fetchAccData,
   fetchGyrData,
@@ -20,6 +21,7 @@ jest.mock('../NativePolarBridge', () => ({
   default: {
     connectToDevice: jest.fn(),
     downloadOfflineRecording: jest.fn(),
+    downloadAllOfflineRecordings: jest.fn(),
     fetchOfflineRecordings: jest.fn(),
     fetchAccData: jest.fn(),
     fetchGyrData: jest.fn(),
@@ -105,4 +107,30 @@ it('propagates an interrupted download rejection', async () => {
   await expect(downloadOfflineRecording('device', '/HR.REC')).rejects.toBe(
     failure
   );
+});
+
+it('forwards the bulk download destination and returns all local paths', async () => {
+  const paths = ['/recordings/first.json', '/recordings/second.json'];
+  bridge.downloadAllOfflineRecordings.mockResolvedValueOnce([]);
+  bridge.downloadAllOfflineRecordings.mockResolvedValueOnce(paths);
+  await expect(downloadAllOfflineRecordings('device')).resolves.toEqual([]);
+  await expect(
+    downloadAllOfflineRecordings('device', '/recordings')
+  ).resolves.toEqual(paths);
+  expect(bridge.downloadAllOfflineRecordings.mock.calls).toEqual([
+    ['device', null],
+    ['device', '/recordings'],
+  ]);
+});
+
+it('preserves the bulk download disconnect and partial results', async () => {
+  const failure = Object.assign(new Error('Device disconnected'), {
+    code: 'DEVICE_DISCONNECTED',
+    userInfo: {
+      recordingPath: '/second/HR.REC',
+      completedPaths: ['/recordings/first.json'],
+    },
+  });
+  bridge.downloadAllOfflineRecordings.mockRejectedValueOnce(failure);
+  await expect(downloadAllOfflineRecordings('device')).rejects.toBe(failure);
 });

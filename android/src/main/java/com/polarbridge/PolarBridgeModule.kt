@@ -244,23 +244,11 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     rxSingle {
       require(recordingPath.isNotBlank()) { "A recording path is required" }
       val destination = offlineRecordingDestination(reactContext.filesDir, destinationPath)
-      val (entry, recording) = retryOfflineTransfer(
-        isReady = {
-          api.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_OFFLINE_RECORDING)
-        }
-      ) {
+      val (entry, recording) = retryOfflineTransfer({ offlineRecordingReady(deviceId) }) {
         val entry = findOfflineRecording(listOfflineRecordings(deviceId), recordingPath)
-        entry to fileTransfers.run { api.getOfflineRecord(deviceId, entry, recordingKey) }
+        entry to readOfflineRecording(deviceId, entry)
       }
-      withContext(Dispatchers.IO) {
-        try {
-          writeOfflineFile(destination) { writer -> writeOfflineRecording(writer, entry, recording) }
-        } catch (error: IOException) {
-          throw OfflineRecordingFileError(destination, error)
-        } catch (error: SecurityException) {
-          throw OfflineRecordingFileError(destination, error)
-        }
-      }
+      saveOfflineRecording(destination, entry, recording)
       destination.absolutePath
     }.subscribe(
       { promise.resolve(it) },
@@ -268,20 +256,50 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     )
   }
 
+  private fun offlineRecordingReady(deviceId: String): Boolean =
+    api.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_OFFLINE_RECORDING)
+
+  private suspend fun readOfflineRecording(deviceId: String, entry: PolarOfflineRecordingEntry) =
+    fileTransfers.run { api.getOfflineRecord(deviceId, entry, recordingKey) }
+
+  private suspend fun saveOfflineRecording(
+    destination: File,
+    entry: PolarOfflineRecordingEntry,
+    recording: PolarOfflineRecordingData
+  ) = withContext(Dispatchers.IO) {
+    try {
+      writeOfflineFile(destination) { writer -> writeOfflineRecording(writer, entry, recording) }
+    } catch (error: IOException) {
+      throw OfflineRecordingFileError(destination, error)
+    } catch (error: SecurityException) {
+      throw OfflineRecordingFileError(destination, error)
+    }
+  }
+
   private fun rejectOfflineTransfer(promise: Promise, fallbackCode: String, error: Throwable) {
+    val batch = error as? OfflineBatchFailure
+    val failure = batch?.failure ?: error
     val code = when {
-      isOfflineDisconnect(error) -> "DEVICE_DISCONNECTED"
-      error is OfflineRecordingNotFound -> "RECORDING_NOT_FOUND"
-      error is PolarInvalidArgument || error is IllegalArgumentException -> "INVALID_ARGUMENT"
-      error is OfflineRecordingFileError -> "DOWNLOAD_FILE_ERROR"
+      isOfflineDisconnect(failure) -> "DEVICE_DISCONNECTED"
+      failure is OfflineRecordingNotFound -> "RECORDING_NOT_FOUND"
+      failure is PolarInvalidArgument || failure is IllegalArgumentException -> "INVALID_ARGUMENT"
+      failure is OfflineRecordingFileError -> "DOWNLOAD_FILE_ERROR"
       else -> fallbackCode
     }
     val message = if (code == "DEVICE_DISCONNECTED") {
       "Polar device disconnected. Reconnect and retry the offline recording operation."
     } else {
-      error.message ?: "Offline recording operation failed"
+      failure.message ?: "Offline recording operation failed"
     }
-    promise.reject(code, message, error)
+    if (batch == null) {
+      promise.reject(code, message, failure)
+    } else {
+      val details = Arguments.createMap().apply {
+        putString("recordingPath", batch.recordingPath)
+        putArray("completedPaths", Arguments.fromList(batch.completedPaths))
+      }
+      promise.reject(code, message, failure, details)
+    }
   }
 
   override fun startOfflineRecording(deviceId: String, features: ReadableArray, promise: Promise) {
@@ -325,109 +343,26 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
       )
   }
 
-  override fun downloadOfflineRecordings(deviceId: String) {
-    rxCompletable(Dispatchers.Main) {
-      for (entry in listOfflineRecordings(deviceId)) {
-        try {
-          val recording = fileTransfers.run {
-            api.getOfflineRecord(deviceId, entry, recordingKey)
-          }
-          Log.d(TAG, "Recording ${entry.path} downloaded. Size: ${entry.size}")
-          emitOfflineRecording(recording)
-        } catch (error: CancellationException) {
-          throw error
-        } catch (error: Exception) {
-          Log.e(TAG, "Failed to download recording ${entry.path}", error)
-        }
-      }
+  override fun downloadAllOfflineRecordings(
+    deviceId: String,
+    destinationPath: String?,
+    promise: Promise
+  ) {
+    rxSingle {
+      val directory = offlineRecordingDirectory(reactContext.filesDir, destinationPath)
+      val paths = downloadOfflineBatch(
+        directory = directory,
+        deviceId = deviceId,
+        isReady = { offlineRecordingReady(deviceId) },
+        list = { listOfflineRecordings(deviceId) },
+        fetch = { entry -> readOfflineRecording(deviceId, entry) },
+        save = ::saveOfflineRecording
+      )
+      Arguments.fromList(paths)
     }.subscribe(
-      { Log.d(TAG, "Download recordings complete") },
-      { error -> Log.e(TAG, "Failed to list recordings for download", error) }
+      { promise.resolve(it) },
+      { rejectOfflineTransfer(promise, "DOWNLOAD_RECORDING_ERROR", it) }
     )
-  }
-
-  private fun emitOfflineRecording(recording: PolarOfflineRecordingData) {
-    when (recording) {
-      is PolarOfflineRecordingData.HrOfflineRecording -> {
-        Log.d(TAG, "HR Offline Recording started at ${recording.startTime
-          .toInstant(ZoneOffset.UTC)
-          .toEpochMilli()}")
-        var index = 0;
-        val intervalInMs = 1000; // 1Hz
-        val firstSampleDateUTC = recording.startTime
-          .toInstant(ZoneOffset.UTC)
-          .toEpochMilli() + intervalInMs
-        for (sample in recording.data.samples) {
-          val unixTimestamp = firstSampleDateUTC + intervalInMs * index++;
-          val timestamp = Instant.ofEpochMilli(unixTimestamp)
-          Log.d(TAG, "HR data: ${timestamp} hr: ${sample.hr} correctedHr: ${sample.correctedHr} ppgQuality: ${sample.ppgQuality} entry $index of ${recording.data.samples.size}")
-
-          val event: WritableMap = Arguments.createMap()
-          event.putString("data", OfflineRecording.HR.name)
-          event.putInt("hr", sample.hr)
-          event.putInt("correctedHr", sample.correctedHr)
-          event.putInt("ppgQuality", sample.ppgQuality)
-          event.putDouble("size", recording.data.samples.size.toDouble()) // Use to track data transfer progress
-          event.putDouble("timestamp", unixTimestamp.toDouble())
-          sendEvent("PolarOfflineRecording", event)
-        }
-      }
-      is PolarOfflineRecordingData.AccOfflineRecording -> {
-        Log.d(TAG, "ACC Offline Recording started at ${recording.startTime.toInstant(ZoneOffset.UTC)
-          .toEpochMilli()}")
-        var index = 0;
-        for (sample in recording.data.samples) {
-          Log.d(TAG, "ACC data: time: ${sample.timeStamp} X: ${sample.x} Y: ${sample.y} Z: ${sample.z} entry ${++index} of ${recording.data.samples.size}")
-
-          val event: WritableMap = Arguments.createMap()
-          event.putString("data", OfflineRecording.ACC.name)
-          event.putInt("accX", sample.x)
-          event.putInt("accY", sample.y)
-          event.putInt("accZ", sample.z)
-          event.putDouble("size", recording.data.samples.size.toDouble())
-          event.putDouble("timestamp", sample.timeStamp.toDouble())
-          sendEvent("PolarOfflineRecording", event)
-        }
-      }
-      is PolarOfflineRecordingData.GyroOfflineRecording -> {
-        Log.d(TAG, "GYRO Offline Recording started at ${recording.startTime.toInstant(ZoneOffset.UTC)
-          .toEpochMilli()}")
-        var index = 0;
-        for (sample in recording.data.samples) {
-          Log.d(TAG, "GYRO data: ${sample.timeStamp} X: ${sample.x} Y: ${sample.y} Z: ${sample.z} entry ${++index} of ${recording.data.samples.size}")
-
-          val event: WritableMap = Arguments.createMap()
-          event.putString("data", OfflineRecording.GYRO.name)
-          event.putString("gyrX", "${sample.x}")
-          event.putString("gyrY", "${sample.y}")
-          event.putString("gyrZ", "${sample.z}")
-          event.putDouble("size", recording.data.samples.size.toDouble())
-          event.putDouble("timestamp", sample.timeStamp.toDouble())
-          sendEvent("PolarOfflineRecording", event)
-        }
-      }
-      is PolarOfflineRecordingData.PpgOfflineRecording -> {
-        Log.d(TAG, "PPG Offline Recording started at ${recording.startTime.toInstant(ZoneOffset.UTC)
-          .toEpochMilli()}")
-        var index = 0;
-        for (sample in recording.data.samples) {
-          Log.d(TAG, "PPG data: ${sample.timeStamp} ppg0 ${sample.channelSamples[0]} ppg1 ${sample.channelSamples[1]} ppg2 ${sample.channelSamples[2]} ambient ${sample.channelSamples[3]} entry ${++index} of ${recording.data.samples.size}")
-
-          val event: WritableMap = Arguments.createMap()
-          event.putString("data", OfflineRecording.PPG.name)
-          event.putString("ppg0", "${sample.channelSamples[0]}")
-          event.putString("ppg1", "${sample.channelSamples[1]}")
-          event.putString("ppg2", "${sample.channelSamples[2]}")
-          event.putString("ambient", "${sample.channelSamples[3]}")
-          event.putDouble("size", recording.data.samples.size.toDouble())
-          event.putDouble("timestamp", sample.timeStamp.toDouble())
-          sendEvent("PolarOfflineRecording", event)
-        }
-      }
-      else -> {
-        Log.d(TAG, "Recording type is not yet implemented")
-      }
-    }
   }
 
   override fun deleteAllOfflineRecordings(deviceId: String) {
@@ -686,8 +621,4 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     private const val API_LOGGER_TAG = "API LOGGER"
     private const val PERMISSION_REQUEST_CODE = 1
   }
-}
-
-enum class OfflineRecording {
-  HR, ACC, GYRO, PPG
 }

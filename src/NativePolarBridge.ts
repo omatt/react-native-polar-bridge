@@ -47,7 +47,10 @@ export interface Spec extends TurboModule {
     recordingPath: string,
     destinationPath: string | null
   ): Promise<string>;
-  downloadOfflineRecordings(deviceId: string): void;
+  downloadAllOfflineRecordings(
+    deviceId: string,
+    destinationPath: string | null
+  ): Promise<string[]>;
   deleteAllOfflineRecordings(deviceId: string): void;
 
   disposeHrStream(): void;
