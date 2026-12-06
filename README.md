@@ -24,18 +24,18 @@ Supported Functions
 | fetchAccData               |✅|✅|
 | fetchGyrData               |✅|✅|
 | fetchPpgData               |✅|✅|
-| enableSdkMode              |✅|❌|
-| disableSdkMode             |✅|❌|
+| enableSdkMode              |✅|✅|
+| disableSdkMode             |✅|✅|
 | getDeviceTime              |✅|✅|
 | setDeviceTime              |✅|✅|
 | getDiskSpace               |✅|✅|
-| startOfflineRecording      |✅|❌|
-| stopOfflineRecording       |✅|❌|
-| setPolarRecordingTrigger   |✅|❌|
-| fetchOfflineRecordings     |✅|❌|
-| downloadOfflineRecording   |✅|❌|
-| downloadAllOfflineRecordings |✅|❌|
-| deleteAllOfflineRecordings |✅|❌|
+| startOfflineRecording      |✅|✅|
+| stopOfflineRecording       |✅|✅|
+| setPolarRecordingTrigger   |✅|✅|
+| fetchOfflineRecordings     |✅|✅|
+| downloadOfflineRecording   |✅|✅|
+| downloadAllOfflineRecordings |✅|✅|
+| deleteAllOfflineRecordings |✅|✅|
 
 ✅ - Implemented ❌ - Not yet implemented ⚠️ - Not fully implemented
 
@@ -221,6 +221,8 @@ const ppgListener = polarEmitter.addListener(emittedEventId.POLAR_PPG_DATA, (dat
 
 ### Offline Recording
 
+Android and iOS support starting and stopping offline recordings on connected Polar devices that support offline recording. Select the sensors using `OfflineRecordingFeature` values supported by your device. Both methods resolve to `{ result: 'completed' }` when all selected sensors succeed.
+
 Start Offline Recording
 
 ```js
@@ -239,7 +241,7 @@ stopOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then((data)
 
 ### Offline Recording Trigger
 
-Offline recording can be initiated with `PolarBleApi.startOfflineRecording()`. With recording trigger, we can configure the Polar device to start the recording either on exercise start with `TRIGGER_EXERCISE_START` or when the Polar device has been turned on with `TRIGGER_SYSTEM_START`.
+Use `setPolarRecordingTrigger(deviceId, mode, features)` to configure the device to start recording when it powers on (`TRIGGER_SYSTEM_START`) or when an exercise starts (`TRIGGER_EXERCISE_START`). The method returns immediately and logs device errors in the native logs.
 
 ```js
 // Configure features needed in the offline recording
@@ -267,7 +269,7 @@ setPolarRecordingTrigger(connectedDeviceId,
 
 ### Fetch Offline Recordings List
 
-Fetch a list of Offline Recordings from the Polar device
+`fetchOfflineRecordings(deviceId)` resolves to an array of entries with `recTimestamp` (milliseconds since the Unix epoch), `path` (the recording path on the device), and `size` (bytes).
 
 ```js
 fetchOfflineRecordings(connectedDeviceId)
@@ -279,9 +281,9 @@ fetchOfflineRecordings(connectedDeviceId)
 });
 ```
 
-### Download an Offline Recording on Android
+### Download an Offline Recording
 
-Pass the `path` returned by `fetchOfflineRecordings` to download that recording. The promise resolves to the absolute path of a JSON file containing the recording metadata and samples. If you omit the destination, the bridge creates a file in the app’s private `polar-recordings` directory. You can also supply an absolute file path writable by the app. A successful download replaces any existing file at that path.
+Use `downloadOfflineRecording(deviceId, recordingPath, destinationPath?)` with the `path` returned by `fetchOfflineRecordings`. On Android and iOS, the promise resolves to the absolute path of a JSON file containing the recording metadata and samples. Pass an absolute file path writable by the app to choose the destination. By default, the bridge writes to `polar-recordings` under the app’s internal files directory on Android and under the app’s Documents directory on iOS. A successful download atomically replaces any existing file at the destination.
 
 ```js
 const [recording] = await fetchOfflineRecordings(deviceId);
@@ -293,9 +295,9 @@ if (recording) {
 
 If BLE disconnects during download, the bridge waits up to 15 seconds for the offline recording service to be ready and retries the recording from the beginning once. If reconnection times out or the retry disconnects, the promise rejects with `DEVICE_DISCONNECTED`. After reconnecting, call again with the same recording path. An interrupted download leaves any existing destination file intact.
 
-### Download All Offline Recordings on Android
+### Download All Offline Recordings
 
-`downloadAllOfflineRecordings(deviceId, destinationPath?)` downloads each recording into a separate JSON file and resolves to their absolute paths. The optional destination is a writable absolute directory path. The default is the app’s private `polar-recordings` directory. Each device and recording path maps to a stable filename. A successful download atomically replaces an existing file with the same name. An empty device list resolves to `[]`.
+`downloadAllOfflineRecordings(deviceId, destinationPath?)` downloads each recording into a separate JSON file and resolves to their absolute paths. The optional destination is a writable absolute directory path. The default is the same `polar-recordings` directory used for single downloads. Each device and recording path maps to a stable filename. A successful download atomically replaces an existing file with the same name. An empty device list resolves to `[]`.
 
 ```js
 const paths = await downloadAllOfflineRecordings(deviceId);
@@ -303,6 +305,14 @@ console.log(paths);
 ```
 
 If BLE disconnects, the bridge waits up to 15 seconds for the recording service and retries the interrupted listing or recording once. Earlier downloads in the batch stay on disk. A failure during an individual recording rejects the promise with `error.userInfo.recordingPath` and `error.userInfo.completedPaths`. The current recording starts from the beginning on retry because the Polar SDK offers no byte-offset resume.
+
+### Delete All Offline Recordings
+
+On Android and iOS, `deleteAllOfflineRecordings(deviceId)` removes offline recordings from the connected Polar device. Download any recordings you want to keep before calling it. The method returns immediately. The bridge logs listing and deletion failures in the native logs and continues with the remaining recordings after an individual deletion fails.
+
+```js
+deleteAllOfflineRecordings(connectedDeviceId);
+```
 
 ### SDK Mode
 

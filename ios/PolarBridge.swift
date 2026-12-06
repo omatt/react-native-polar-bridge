@@ -420,6 +420,27 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         }
     }
 
+    @objc(deleteAllOfflineRecordings:)
+    func deleteAllOfflineRecordings(_ deviceId: String) {
+        enqueueOfflineOperation { api in
+            do {
+                let entries = try await Self.offlineEntries(api, deviceId)
+                var deleted = 0
+                for entry in entries {
+                    do {
+                        try await api.removeOfflineRecord(deviceId, entry: entry)
+                        deleted += 1
+                    } catch {
+                        NSLog("PolarBridge: Failed to delete offline recording \(entry.path): \(error)")
+                    }
+                }
+                NSLog("PolarBridge: Deleted \(deleted) of \(entries.count) offline recordings")
+            } catch {
+                NSLog("PolarBridge: Failed to list offline recordings for deletion: \(error)")
+            }
+        }
+    }
+
     private func enqueueOfflineOperation(_ operation: @escaping @MainActor (PolarBleApi) async -> Void) {
         // Queue bridge calls in invocation order. SDK 8.5 rejects overlapping file operations.
         DispatchQueue.main.async {
