@@ -8,6 +8,8 @@ RCT_EXTERN_METHOD(connectToDevice:(NSString *)deviceId
                  rejecter:(RCTPromiseRejectBlock)reject)
 
 RCT_EXTERN_METHOD(disconnectFromDevice:(NSString *)deviceId)
+RCT_EXTERN_METHOD(enableSdkMode:(NSString *)deviceId)
+RCT_EXTERN_METHOD(disableSdkMode:(NSString *)deviceId)
 RCT_EXTERN_METHOD(scanDevices)
 RCT_EXTERN_METHOD(fetchHrData:(NSString *)deviceId bufferMs:(nullable NSNumber *)bufferMs)
 RCT_EXTERN_METHOD(disposeHrStream)

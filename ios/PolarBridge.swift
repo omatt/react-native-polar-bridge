@@ -98,6 +98,30 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         }
     }
 
+    @objc(enableSdkMode:)
+    func enableSdkMode(_ deviceId: String) {
+        Task { @MainActor in
+            do {
+                try await runtime.api.enableSDKMode(runtime.sdkIdentifier(for: deviceId))
+                NSLog("PolarBridge: SDK mode enabled for %@", deviceId)
+            } catch {
+                NSLog("PolarBridge: Failed to enable SDK mode for %@: %@", deviceId, error.localizedDescription)
+            }
+        }
+    }
+
+    @objc(disableSdkMode:)
+    func disableSdkMode(_ deviceId: String) {
+        Task { @MainActor in
+            do {
+                try await runtime.api.disableSDKMode(runtime.sdkIdentifier(for: deviceId))
+                NSLog("PolarBridge: SDK mode disabled for %@", deviceId)
+            } catch {
+                NSLog("PolarBridge: Failed to disable SDK mode for %@: %@", deviceId, error.localizedDescription)
+            }
+        }
+    }
+
     @objc(fetchHrData:bufferMs:)
     func fetchHrData(_ deviceId: String, bufferMs: NSNumber?) {
         DispatchQueue.main.async { self.runtime.request(.hr, deviceID: deviceId, bufferMs: bufferMs) }
