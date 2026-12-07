@@ -420,6 +420,23 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         }
     }
 
+    @objc(deleteOfflineRecording:recordingPath:resolve:reject:)
+    func deleteOfflineRecording(_ deviceId: String, recordingPath: String,
+                                resolver resolve: @escaping RCTPromiseResolveBlock,
+                                rejecter reject: @escaping RCTPromiseRejectBlock) {
+        offlineTransfer("DELETE_RECORDING_ERROR", resolve: resolve, reject: reject) { api in
+            guard !recordingPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw OfflineTransferError.invalidArgument("A recording path is required")
+            }
+            let entries = try await Self.offlineEntries(api, deviceId)
+            guard let entry = entries.first(where: { $0.path == recordingPath }) else {
+                throw OfflineTransferError.notFound(recordingPath)
+            }
+            try await api.removeOfflineRecord(deviceId, entry: entry)
+            return NSNull()
+        }
+    }
+
     @objc(deleteAllOfflineRecordings:)
     func deleteAllOfflineRecordings(_ deviceId: String) {
         enqueueOfflineOperation { api in

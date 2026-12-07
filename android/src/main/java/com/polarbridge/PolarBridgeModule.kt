@@ -17,6 +17,7 @@ import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
 import java.io.File
 import java.io.IOException
 import java.time.*
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -362,6 +363,20 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     }.subscribe(
       { promise.resolve(it) },
       { rejectOfflineTransfer(promise, "DOWNLOAD_RECORDING_ERROR", it) }
+    )
+  }
+
+  override fun deleteOfflineRecording(deviceId: String, recordingPath: String, promise: Promise) {
+    rxCompletable {
+      require(recordingPath.isNotBlank()) { "A recording path is required" }
+      fileTransfers.run {
+        val entries = api.listOfflineRecordings(deviceId).toList()
+        val entry = findOfflineRecording(entries, recordingPath)
+        api.removeOfflineRecord(deviceId, entry)
+      }
+    }.subscribe(
+      { promise.resolve(null) },
+      { rejectOfflineTransfer(promise, "DELETE_RECORDING_ERROR", it) }
     )
   }
 

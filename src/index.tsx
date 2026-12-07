@@ -113,6 +113,10 @@ export function downloadAllOfflineRecordings(
   );
 }
 
+export function deleteOfflineRecording(deviceId: string, recordingPath: string) {
+  return PolarBridge.deleteOfflineRecording(deviceId, recordingPath);
+}
+
 export function deleteAllOfflineRecordings(deviceId: string) {
   return PolarBridge.deleteAllOfflineRecordings(deviceId);
 }

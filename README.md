@@ -35,6 +35,7 @@ Supported Functions
 | fetchOfflineRecordings     |✅|✅|
 | downloadOfflineRecording   |✅|✅|
 | downloadAllOfflineRecordings |✅|✅|
+| deleteOfflineRecording |✅|✅|
 | deleteAllOfflineRecordings |✅|✅|
 
 ✅ - Implemented ❌ - Not yet implemented ⚠️ - Not fully implemented
@@ -307,6 +308,12 @@ console.log(paths);
 If BLE disconnects, the bridge waits up to 15 seconds for the recording service and retries the interrupted listing or recording once. Earlier downloads in the batch stay on disk. A failure during an individual recording rejects the promise with `error.userInfo.recordingPath` and `error.userInfo.completedPaths`. The current recording starts from the beginning on retry because the Polar SDK offers no byte-offset resume.
 
 ### Delete All Offline Recordings
+
+On Android and iOS, `deleteOfflineRecording(deviceId, recordingPath)` accepts the exact `path` returned by `fetchOfflineRecordings`. The promise resolves after the device deletes the selected recording. A path that does not match a recording rejects with `RECORDING_NOT_FOUND`.
+
+```ts
+await deleteOfflineRecording(connectedDeviceId, recording.path);
+```
 
 On Android and iOS, `deleteAllOfflineRecordings(deviceId)` removes offline recordings from the connected Polar device. Download any recordings you want to keep before calling it. The method returns immediately. The bridge logs listing and deletion failures in the native logs and continues with the remaining recordings after an individual deletion fails.
 
