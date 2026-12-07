@@ -4,6 +4,7 @@ import PolarBleSdk
 enum OfflineTransferError: Error {
     case invalidArgument(String)
     case notFound(String)
+    case incomplete
     case file(String, Error)
 }
 

@@ -378,14 +378,34 @@ class PolarBridge: RCTEventEmitter, ObservableObject
                 throw OfflineTransferError.invalidArgument("A recording path is required")
             }
             let destination = try Self.offlineDestination(destinationPath, directory: false)
+            func emitProgress(_ stage: String, percent: Int? = nil) {
+                var body: [String: Any] = ["deviceId": deviceId, "recordingPath": recordingPath, "stage": stage]
+                if let percent { body["percent"] = percent }
+                self.sendEvent(withName: PolarEvent.PolarOfflineDownloadProgress.rawValue, body: body)
+            }
             let (entry, recording) = try await Self.retryOfflineTransfer(api, deviceId) {
+                emitProgress("downloading")
                 let entries = try await Self.offlineEntries(api, deviceId)
                 guard let entry = entries.first(where: { $0.path == recordingPath }) else {
                     throw OfflineTransferError.notFound(recordingPath)
                 }
-                return (entry, try await api.getOfflineRecord(deviceId, entry: entry,
-                                                              secret: Self.offlineRecordingSecret()))
+                let secret = try Self.offlineRecordingSecret()
+                var lastPercent = -1
+                for try await update in api.getOfflineRecordWithProgress(deviceId, entry: entry, secret: secret) {
+                    switch update {
+                    case .progress(let progress):
+                        let percent = min(99, progress.progressPercent)
+                        if progress.totalBytes > 0, percent > lastPercent {
+                            lastPercent = percent
+                            emitProgress("downloading", percent: percent)
+                        }
+                    case .complete(let recording):
+                        return (entry, recording)
+                    }
+                }
+                throw OfflineTransferError.incomplete
             }
+            emitProgress("saving")
             try await Self.saveOfflineRecording(entry, recording, to: destination)
             return destination.path
         }
@@ -491,6 +511,9 @@ class PolarBridge: RCTEventEmitter, ObservableObject
                 case OfflineTransferError.notFound(let path):
                     code = "RECORDING_NOT_FOUND"
                     message = "Offline recording was not found on the device: \(path)"
+                case OfflineTransferError.incomplete:
+                    code = fallbackCode
+                    message = "The Polar device did not finish sending the recording."
                 case OfflineTransferError.file(let path, let failure):
                     code = "DOWNLOAD_FILE_ERROR"
                     message = "Could not save offline recording to \(path): \(failure.localizedDescription)"
@@ -606,6 +629,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         if hasListeners {
             super.sendEvent(withName: name, body: body)
         } else {
+            if name == PolarEvent.PolarOfflineDownloadProgress.rawValue { return }
             if runtime.recoveryEnabled,
                [PolarEvent.PolarHrData, .PolarAccData, .PolarGyrData, .PolarPpgData].contains(where: { $0.rawValue == name }) {
                 return // Recovery sessions already write sensor data to disk.

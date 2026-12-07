@@ -156,6 +156,7 @@ export const emittedEventId = Object.freeze({
   POLAR_PPG_COMPLETE: 'PolarPpgComplete',
   POLAR_DISK_SPACE: 'PolarDiskSpace',
   POLAR_OFFLINE_RECORDING : 'PolarOfflineRecording',
+  POLAR_OFFLINE_DOWNLOAD_PROGRESS: 'PolarOfflineDownloadProgress',
 });
 
 export const OfflineRecordingFeature = Object.freeze({

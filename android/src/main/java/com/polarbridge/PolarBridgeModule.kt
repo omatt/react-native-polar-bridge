@@ -249,6 +249,11 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
         val entry = findOfflineRecording(listOfflineRecordings(deviceId), recordingPath)
         entry to readOfflineRecording(deviceId, entry)
       }
+      sendEvent("PolarOfflineDownloadProgress", Arguments.createMap().apply {
+        putString("deviceId", deviceId)
+        putString("recordingPath", recordingPath)
+        putString("stage", "saving")
+      })
       saveOfflineRecording(destination, entry, recording)
       destination.absolutePath
     }.subscribe(

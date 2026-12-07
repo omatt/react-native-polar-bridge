@@ -26,7 +26,6 @@ import {
   OfflineRecordingTriggerMode,
   getDiskSpace,
   OfflineRecordingFeature,
-  fetchOfflineRecordings,
   deleteAllOfflineRecordings,
   downloadAllOfflineRecordings,
   startOfflineRecording,
@@ -36,11 +35,12 @@ import {
   polarEmitter,
   doFactoryReset,
 } from 'react-native-polar-bridge';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import OfflineRecordingsScreen from './OfflineRecordingsScreen';
 
 import {
   formatDateYYYYMMDDHHMMSS,
-  formatPolarTimestamp, formatPolarTimestampToUnixTimeStamp,
+  formatPolarTimestampToUnixTimeStamp,
 } from './services/utils';
 import {
   logAccToCSV,
@@ -57,7 +57,6 @@ import type {
   DiskSpace,
   GyrData,
   HrData,
-  OfflineRecording,
   PpgData,
   ScannedDevice,
 } from '../../src/PolarDataModel';
@@ -74,11 +73,20 @@ const displayDialogNoConnectedDevice = () => {
 export default function App() {
   const deviceId = 'D8207828';
 
-  checkPermission().then((isGranted: boolean) =>{
-    if(!isGranted){
-      requestPermissions().then();
-    }
-  });
+  useEffect(() => {
+    checkPermission().then((isGranted: boolean) => {
+      if (!isGranted) {
+        requestPermissions().then();
+      }
+    });
+  }, []);
+
+  const [showRecordings, setShowRecordings] = useState(false);
+  const closeRecordings = useCallback(() => setShowRecordings(false), []);
+  const [heartRate, setHeartRate] = useState<HrData>();
+  const [accelerometer, setAccelerometer] = useState<AccData>();
+  const [gyroscope, setGyroscope] = useState<GyrData>();
+  const [ppg, setPpg] = useState<PpgData>();
 
   const [isHRStreamToggled, setIsHRStreamToggled] = useState(false);
   const toggleHRStreamStatus = () => setIsHRStreamToggled((prev) => !prev);
@@ -168,11 +176,7 @@ export default function App() {
     const hrListener = polarEmitter.addListener(
       emittedEventId.POLAR_HR_DATA,
       (data: HrData) => {
-        // console.log('Received HR data:', data);
-        console.log(
-          'Heart Rate:', `Polar device ${deviceId}`,
-          `${data.hr} bpm timestamp: ${formatDateYYYYMMDDHHMMSS(data.timestamp)}`
-        );
+        setHeartRate(data);
         if(isLogCSVEnabled) {
           logHeartRateToCSV(data.hr).then();
         }
@@ -191,7 +195,7 @@ export default function App() {
               text: 'OK',
               onPress: () => {
                 console.log('OK Pressed');
-                toggleHRStreamStatus();
+                setIsHRStreamToggled(false);
                 disposeHrStream();
               },
             },
@@ -204,16 +208,14 @@ export default function App() {
       emittedEventId.POLAR_HR_COMPLETE,
       (msg) => {
         console.log('HR stream complete:', msg);
+        setIsHRStreamToggled(false);
       }
     );
 
     const accListener = polarEmitter.addListener(
       emittedEventId.POLAR_ACC_DATA,
       (data: AccData) => {
-        console.log(
-          'ACC Stream:', `Polar device ${deviceId}`,
-          `x: ${data.accX} y: ${data.accY} z: ${data.accZ} timestamp: ${formatPolarTimestamp(data.accTimestamp)}`
-        );
+        setAccelerometer(data);
         if(isLogCSVEnabled) {
           logAccToCSV(data.accX, data.accY, data.accZ, `${formatPolarTimestampToUnixTimeStamp(data.accTimestamp)}`).then();
         }
@@ -232,7 +234,7 @@ export default function App() {
               text: 'OK',
               onPress: () => {
                 console.log('OK Pressed');
-                toggleAccStreamStatus();
+                setIsAccStreamToggled(false);
                 disposeAccStream();
               },
             },
@@ -244,17 +246,15 @@ export default function App() {
     const completeAccListener = polarEmitter.addListener(
       emittedEventId.POLAR_ACC_COMPLETE,
       (msg) => {
-        console.log('GYR stream complete:', msg);
+        console.log('ACC stream complete:', msg);
+        setIsAccStreamToggled(false);
       }
     );
 
     const gyrListener = polarEmitter.addListener(
       emittedEventId.POLAR_GYR_DATA,
       (data: GyrData) => {
-        console.log(
-          'GYR Stream:', `Polar device ${deviceId}`,
-          `x: ${data.gyrX} y: ${data.gyrY} z: ${data.gyrZ} timestamp: ${formatPolarTimestamp(data.gyrTimestamp)}`
-        );
+        setGyroscope(data);
         if(isLogCSVEnabled){
           logGyroToCSV(Number(data.gyrX), Number(data.gyrY), Number(data.gyrZ), `${formatPolarTimestampToUnixTimeStamp(data.gyrTimestamp)}`).then();
         }
@@ -273,7 +273,7 @@ export default function App() {
               text: 'OK',
               onPress: () => {
                 console.log('OK Pressed');
-                toggleGyrStreamStatus();
+                setIsGyrStreamToggled(false);
                 disposeGyrStream();
               },
             },
@@ -286,16 +286,14 @@ export default function App() {
       emittedEventId.POLAR_GYR_COMPLETE,
       (msg) => {
         console.log('GYR stream complete:', msg);
+        setIsGyrStreamToggled(false);
       }
     );
 
     const ppgListener = polarEmitter.addListener(
       emittedEventId.POLAR_PPG_DATA,
       (data: PpgData) => {
-        console.log(
-          'PPG Stream:', `Polar device ${deviceId}`,
-          `ppg0: ${data.ppg0} ppg1: ${data.ppg1} ppg2: ${data.ppg2} ambient: ${data.ambient} timestamp: ${formatPolarTimestamp(data.ppgTimestamp)}`
-        );
+        setPpg(data);
         if(isLogCSVEnabled) {
           logPpgToCSV(Number(data.ppg0), Number(data.ppg1), Number(data.ppg2), Number(data.ambient), `${formatPolarTimestampToUnixTimeStamp(data.ppgTimestamp)}`).then();
         }
@@ -314,7 +312,7 @@ export default function App() {
               text: 'OK',
               onPress: () => {
                 console.log('OK Pressed');
-                togglePpgStreamStatus();
+                setIsPpgStreamToggled(false);
                 disposePpgStream();
               },
             },
@@ -327,6 +325,7 @@ export default function App() {
       emittedEventId.POLAR_PPG_COMPLETE,
       (msg) => {
         console.log('PPG stream complete:', msg);
+        setIsPpgStreamToggled(false);
       }
     );
 
@@ -371,17 +370,13 @@ export default function App() {
   //   disconnectFromDevice(deviceId);
   // };
 
-  const BUFFER_MS = 5_000;
+  const BUFFER_MS = 250;
 
   const handleFetchHrData = () => {
     if (connectedDeviceId != null) {
+      setHeartRate(undefined);
       toggleHRStreamStatus();
-      /**
-       * bufferMs is an optional parameter. When not set, the package sends
-       * the sensor data from the Polar device every 10 seconds by default.
-       */
-      fetchHrData(connectedDeviceId, 1);
-      // fetchHrData(connectedDeviceId, BUFFER_MS);
+      fetchHrData(connectedDeviceId, BUFFER_MS);
     } else {
       displayDialogNoConnectedDevice();
     }
@@ -389,8 +384,9 @@ export default function App() {
 
   const handleFetchAccData = () => {
     if (connectedDeviceId != null) {
+      setAccelerometer(undefined);
       toggleAccStreamStatus();
-      fetchAccData(connectedDeviceId, null);  // null falls back to default
+      fetchAccData(connectedDeviceId, BUFFER_MS);
     } else {
       displayDialogNoConnectedDevice();
     }
@@ -398,8 +394,9 @@ export default function App() {
 
   const handleFetchGyrData = () => {
     if (connectedDeviceId != null) {
+      setGyroscope(undefined);
       toggleGyrStreamStatus();
-      fetchGyrData(connectedDeviceId, -1);  // negative value falls back to default
+      fetchGyrData(connectedDeviceId, BUFFER_MS);
     } else {
       displayDialogNoConnectedDevice();
     }
@@ -407,6 +404,7 @@ export default function App() {
 
   const handleFetchPpgData = () => {
     if (connectedDeviceId != null) {
+      setPpg(undefined);
       togglePpgStreamStatus();
       fetchPpgData(connectedDeviceId, BUFFER_MS);
     } else {
@@ -433,22 +431,15 @@ export default function App() {
   };
 
   const stopAllStream = () => {
-    if (isHRStreamToggled) handleFetchHrData(); // Stop HR stream if running
-    if (isAccStreamToggled) handleFetchAccData(); // Stop ACC stream if running
-    if (isGyrStreamToggled) handleFetchGyrData(); // Stop GYR stream if running
-    if (isPpgStreamToggled) handleFetchPpgData(); // Stop PPG stream if running
+    if (isHRStreamToggled) disposeHrStream();
+    if (isAccStreamToggled) disposeAccStream();
+    if (isGyrStreamToggled) disposeGyrStream();
+    if (isPpgStreamToggled) disposePpgStream();
+    setIsHRStreamToggled(false);
+    setIsAccStreamToggled(false);
+    setIsGyrStreamToggled(false);
+    setIsPpgStreamToggled(false);
   };
-
-  const getOfflineRecordingList = (connectedDeviceId: string) =>{
-    fetchOfflineRecordings(connectedDeviceId).then((offlineRecordings: OfflineRecording[]) =>{
-      console.log('Polar Offline Recording', `List length ${offlineRecordings.length}`);
-      // Sort by oldest to newest
-      offlineRecordings.sort((a, b) => a.recTimestamp - b.recTimestamp);
-      offlineRecordings.forEach((offlineRecordingEntry: OfflineRecording) =>{
-        console.log('Polar Offline Recording', `Recording Start: ${offlineRecordingEntry.recTimestamp} Path: ${offlineRecordingEntry.path} Size: ${offlineRecordingEntry.size}`);
-      });
-    });
-  }
 
   const getPolarDeviceTime = (connectedDeviceId: string)=>{
     getDeviceTime(connectedDeviceId).then((deviceTime: DeviceTime) =>{
@@ -481,6 +472,16 @@ export default function App() {
     stopOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then((data) =>{
       console.log('Polar Stop Offline Recording', `Result: ${data.result}`);
     });
+  }
+
+  if (showRecordings) {
+    return (
+      <OfflineRecordingsScreen
+        key={connectedDeviceId}
+        deviceId={connectedDeviceId}
+        onClose={closeRecordings}
+      />
+    );
   }
 
   return (
@@ -579,6 +580,11 @@ export default function App() {
               } else handleFetchHrData();
             }}
           />
+          <Text style={styles.reading}>
+            Heart rate: {!isHRStreamToggled ? 'Stopped' : heartRate ? (
+              `${heartRate.hr} bpm`
+            ) : 'Waiting for data'}
+          </Text>
         </View>
         <View style={styles.buttonContainer}>
           <Button
@@ -594,6 +600,11 @@ export default function App() {
               } else handleFetchAccData();
             }}
           />
+          <Text style={styles.reading}>
+            Accelerometer: {!isAccStreamToggled ? 'Stopped' : accelerometer ? (
+              `X ${accelerometer.accX}   Y ${accelerometer.accY}   Z ${accelerometer.accZ} mg`
+            ) : 'Waiting for data'}
+          </Text>
         </View>
         <View style={styles.buttonContainer}>
           <Button
@@ -609,6 +620,11 @@ export default function App() {
               } else handleFetchGyrData();
             }}
           />
+          <Text style={styles.reading}>
+            Gyroscope: {!isGyrStreamToggled ? 'Stopped' : gyroscope ? (
+              `X ${gyroscope.gyrX}   Y ${gyroscope.gyrY}   Z ${gyroscope.gyrZ} °/s`
+            ) : 'Waiting for data'}
+          </Text>
         </View>
         <View style={styles.buttonContainer}>
           <Button
@@ -624,6 +640,11 @@ export default function App() {
               } else handleFetchPpgData();
             }}
           />
+          <Text style={styles.reading}>
+            PPG: {!isPpgStreamToggled ? 'Stopped' : ppg ? (
+              `PPG0 ${ppg.ppg0}   PPG1 ${ppg.ppg1}   PPG2 ${ppg.ppg2}   Ambient ${ppg.ambient}`
+            ) : 'Waiting for data'}
+          </Text>
         </View>
         <View style={styles.buttonContainer}>
           <Button
@@ -715,14 +736,8 @@ export default function App() {
         </View>
         <View style={styles.buttonContainer}>
           <Button
-            title='Get Offline Recordings'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                getOfflineRecordingList(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
+            title="Browse Offline Recordings"
+            onPress={() => setShowRecordings(true)}
           />
         </View>
         <View style={styles.buttonContainer}>
@@ -844,6 +859,12 @@ const styles = StyleSheet.create({
   buttonContainer: {
     marginTop: 20,
     width: '70%',
+  },
+
+  reading: {
+    color: '#000',
+    textAlign: 'center',
+    marginTop: 4,
   },
 
   deviceItem: {

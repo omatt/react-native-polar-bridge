@@ -14,5 +14,6 @@ enum PolarEvent: String, CaseIterable {
     case PolarPpgData
     case PolarPpgError
     case PolarRecordingError
+    case PolarOfflineDownloadProgress
     case PolarPpgComplete
 }
