@@ -31,6 +31,7 @@ Supported Functions
 | getDiskSpace               |✅|✅|
 | startOfflineRecording      |✅|✅|
 | stopOfflineRecording       |✅|✅|
+| getOfflineRecordingStatus  |✅|✅|
 | setPolarRecordingTrigger   |✅|✅|
 | fetchOfflineRecordings     |✅|✅|
 | downloadOfflineRecording   |✅|✅|
@@ -239,6 +240,8 @@ stopOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then((data)
   console.log('Polar Stop Offline Recording', `Result: ${data.result}`);
 });
 ```
+
+Call `getOfflineRecordingStatus(deviceId)` on a connected device once its offline recording feature is ready. The promise resolves to an array of active data types such as `['ACC', 'HR']`, including recordings started by a trigger. An empty array means no offline recording is active. The promise rejects if the status query fails.
 
 ### Offline Recording Trigger
 

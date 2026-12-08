@@ -36,6 +36,7 @@ export interface Spec extends TurboModule {
   // Offline recording
   startOfflineRecording(deviceId: string, features: string[]): Promise<any>;
   stopOfflineRecording(deviceId: string, features: string[]): Promise<any>;
+  getOfflineRecordingStatus(deviceId: string): Promise<string[]>;
   setPolarRecordingTrigger(
     deviceId: string,
     recordingMode: number,

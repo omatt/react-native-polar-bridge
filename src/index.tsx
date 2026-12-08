@@ -81,6 +81,10 @@ export function stopOfflineRecording(deviceId: string, features: string[]) {
   return PolarBridge.stopOfflineRecording(deviceId, features);
 }
 
+export function getOfflineRecordingStatus(deviceId: string): Promise<string[]> {
+  return PolarBridge.getOfflineRecordingStatus(deviceId);
+}
+
 export function setPolarRecordingTrigger(deviceId: string, recordingMode: number, features: string[]) {
   return PolarBridge.setPolarRecordingTrigger(deviceId, recordingMode, features);
 }

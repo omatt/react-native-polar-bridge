@@ -350,6 +350,19 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         }
     }
 
+    @objc(getOfflineRecordingStatus:resolve:reject:)
+    func getOfflineRecordingStatus(_ deviceId: String,
+                                   resolve: @escaping RCTPromiseResolveBlock,
+                                   reject: @escaping RCTPromiseRejectBlock) {
+        offlineTransfer("OFFLINE_RECORDING_STATUS_ERROR", resolve: resolve, reject: reject) { api in
+            let status = try await api.getOfflineRecordingStatus(deviceId)
+            return status.compactMap { type, isRecording -> String? in
+                guard isRecording else { return nil }
+                return type == .skinTemperature ? "SKIN_TEMPERATURE" : String(describing: type).uppercased()
+            }.sorted()
+        }
+    }
+
     @objc(fetchOfflineRecordings:resolver:rejecter:)
     func fetchOfflineRecordings(_ deviceId: String,
                                 resolver resolve: @escaping RCTPromiseResolveBlock,

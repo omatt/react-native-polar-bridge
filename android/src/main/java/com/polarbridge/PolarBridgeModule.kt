@@ -218,6 +218,18 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  override fun getOfflineRecordingStatus(deviceId: String, promise: Promise) {
+    rxSingle {
+      val activeTypes = fileTransfers.run { api.getOfflineRecordingStatus(deviceId) }
+      Arguments.createArray().apply {
+        activeTypes.map { it.name }.sorted().forEach { pushString(it) }
+      }
+    }.subscribe(
+      { promise.resolve(it) },
+      { rejectOfflineTransfer(promise, "OFFLINE_RECORDING_STATUS_ERROR", it) }
+    )
+  }
+
   override fun fetchOfflineRecordings(deviceId: String, promise: Promise) {
     rxSingle {
       val entries = listOfflineRecordings(deviceId)

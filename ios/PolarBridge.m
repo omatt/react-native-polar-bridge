@@ -40,6 +40,9 @@ RCT_EXTERN_METHOD(stopOfflineRecording:(NSString *)deviceId
                  features:(NSArray *)features
                  resolver:(RCTPromiseResolveBlock)resolve
                  rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(getOfflineRecordingStatus:(NSString *)deviceId
+                 resolve:(RCTPromiseResolveBlock)resolve
+                 reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(setPolarRecordingTrigger:(NSString *)deviceId
                  recordingMode:(double)recordingMode
                  features:(NSArray *)features)
