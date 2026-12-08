@@ -3,6 +3,7 @@ import {
   View,
   StyleSheet,
   Button,
+  Modal,
   Alert, ScrollView, Switch,
 } from 'react-native';
 import {
@@ -25,6 +26,7 @@ import {
   setPolarRecordingTrigger,
   OfflineRecordingTriggerMode,
   getDiskSpace,
+  getOfflineRecordingStatus,
   OfflineRecordingFeature,
   deleteAllOfflineRecordings,
   downloadAllOfflineRecordings,
@@ -70,6 +72,12 @@ const displayDialogNoConnectedDevice = () => {
   ]);
 };
 
+const recordingTriggerOptions = [
+  { label: 'System Start', mode: OfflineRecordingTriggerMode.TRIGGER_SYSTEM_START },
+  { label: 'Exercise Start', mode: OfflineRecordingTriggerMode.TRIGGER_EXERCISE_START },
+  { label: 'Disabled', mode: OfflineRecordingTriggerMode.TRIGGER_DISABLED },
+] as const;
+
 export default function App() {
   const deviceId = 'D8207828';
 
@@ -82,6 +90,8 @@ export default function App() {
   }, []);
 
   const [showRecordings, setShowRecordings] = useState(false);
+  const [showRecordingTriggerPicker, setShowRecordingTriggerPicker] = useState(false);
+  const [isCheckingRecordingStatus, setIsCheckingRecordingStatus] = useState(false);
   const closeRecordings = useCallback(() => setShowRecordings(false), []);
   const [heartRate, setHeartRate] = useState<HrData>();
   const [accelerometer, setAccelerometer] = useState<AccData>();
@@ -474,6 +484,28 @@ export default function App() {
     });
   }
 
+  const checkOfflineRecordingStatus = async () => {
+    if (connectedDeviceId == null) {
+      displayDialogNoConnectedDevice();
+      return;
+    }
+
+    setIsCheckingRecordingStatus(true);
+    try {
+      const activeTypes = await getOfflineRecordingStatus(connectedDeviceId);
+      Alert.alert(
+        'Offline Recording Status',
+        activeTypes.length > 0
+          ? `Recording in progress for ${activeTypes.join(', ')}.`
+          : 'No offline recording is in progress.'
+      );
+    } catch (error) {
+      Alert.alert('Could not check offline recording status', (error as Error).message);
+    } finally {
+      setIsCheckingRecordingStatus(false);
+    }
+  };
+
   if (showRecordings) {
     return (
       <OfflineRecordingsScreen
@@ -736,6 +768,13 @@ export default function App() {
         </View>
         <View style={styles.buttonContainer}>
           <Button
+            title={isCheckingRecordingStatus ? 'Checking Recording Status…' : 'Get Offline Recording Status'}
+            disabled={isCheckingRecordingStatus}
+            onPress={checkOfflineRecordingStatus}
+          />
+        </View>
+        <View style={styles.buttonContainer}>
+          <Button
             title="Browse Offline Recordings"
             onPress={() => setShowRecordings(true)}
           />
@@ -768,32 +807,44 @@ export default function App() {
         </View>
         <View style={styles.buttonContainer}>
           <Button
-            title='Enable Recording Trigger'
+            title="Set Recording Trigger"
             onPress={() => {
               if (connectedDeviceId != null) {
-                setPolarRecordingTrigger(connectedDeviceId,
-                  OfflineRecordingTriggerMode.TRIGGER_SYSTEM_START,
-                  offlineRecordingFeatureList);
+                setShowRecordingTriggerPicker(true);
               } else {
                 displayDialogNoConnectedDevice();
               }
             }}
           />
         </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Disable Recording Trigger'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                setPolarRecordingTrigger(connectedDeviceId,
-                  OfflineRecordingTriggerMode.TRIGGER_DISABLED,
-                  offlineRecordingFeatureList);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
-          />
-        </View>
+        <Modal
+          visible={showRecordingTriggerPicker}
+          transparent
+          onRequestClose={() => setShowRecordingTriggerPicker(false)}
+        >
+          <View style={styles.pickerBackdrop}>
+            <View style={styles.pickerPanel} accessibilityViewIsModal>
+              <Text style={styles.label} accessibilityRole="header">
+                Polar Recording Trigger
+              </Text>
+              {recordingTriggerOptions.map(({ label, mode }) => (
+                <Button
+                  key={mode}
+                  title={label}
+                  onPress={() => {
+                    setShowRecordingTriggerPicker(false);
+                    if (connectedDeviceId != null) {
+                      setPolarRecordingTrigger(connectedDeviceId, mode, offlineRecordingFeatureList);
+                    } else {
+                      displayDialogNoConnectedDevice();
+                    }
+                  }}
+                />
+              ))}
+              <Button title="Cancel" onPress={() => setShowRecordingTriggerPicker(false)} />
+            </View>
+          </View>
+        </Modal>
         <View style={styles.buttonContainer}>
           <Button
             title='Factory Reset'
@@ -859,6 +910,23 @@ const styles = StyleSheet.create({
   buttonContainer: {
     marginTop: 20,
     width: '70%',
+  },
+
+  pickerBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 24,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+  },
+
+  pickerPanel: {
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 360,
+    padding: 20,
+    gap: 8,
+    borderRadius: 12,
+    backgroundColor: '#FFF',
   },
 
   reading: {
