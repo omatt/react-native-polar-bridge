@@ -99,14 +99,14 @@ dependencies {
   implementation 'io.reactivex.rxjava3:rxandroid:3.0.2'
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.10.2'
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
-  implementation 'com.github.polarofficial:polar-ble-sdk:8.5.0'
+  implementation 'com.github.polarofficial:polar-ble-sdk:8.6.0'
 
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
 }
 
 tasks.withType(Test).configureEach {
-  // Polar SDK 8.5.0 classes use Java 21 bytecode.
+  // Polar SDK 8.6.0 classes use Java 21 bytecode.
   javaLauncher = javaToolchains.launcherFor {
     languageVersion = JavaLanguageVersion.of(21)
   }

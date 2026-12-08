@@ -1,11 +1,6 @@
 import PolarBridge from './NativePolarBridge';
-import { NativeEventEmitter, Platform } from 'react-native';
 
-// Migrated NativeEventEmitter, maintains TurboModule support for RCTEventEmitter pattern
-export const polarEmitter =
-  Platform.OS === 'android'
-    ? new NativeEventEmitter()
-    : new NativeEventEmitter(PolarBridge as any);
+export { polarEmitter } from './polarEmitter';
 
 export function connectToDevice(deviceId: string) {
   return PolarBridge.connectToDevice(deviceId);
@@ -143,6 +138,7 @@ export function disposePpgStream() {
 
 export const emittedEventId = Object.freeze({
   SCAN_DEVICE_FOUND: 'onDeviceFound',
+  POLAR_DEVICE_STATE: 'PolarDeviceState',
   SCAN_DEVICE_ERROR: 'onScanError',
   SCAN_DEVICE_COMPLETE: 'onScanComplete',
   POLAR_DEVICE_TIME: 'PolarGetTimeData',
@@ -185,3 +181,6 @@ export {
   readPolarRecording,
 } from './recordingStorage';
 export type { PolarRecordedBatch, PolarRecordingPage } from './recordingStorage';
+
+export * from './sdkCommands';
+export * from './sensorStreams';

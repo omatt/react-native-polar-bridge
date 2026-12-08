@@ -504,3 +504,31 @@ MIT
 ---
 
 Made with [create-react-native-library](https://github.com/callstack/react-native-builder-bob)
+
+## Additional Polar BLE SDK APIs
+
+Android and iOS use Polar BLE SDK 8.6.0. Query a device's capabilities before starting a measurement.
+
+```ts
+import {
+  getAvailableOnlineStreamDataTypes,
+  subscribeToPolarSensor,
+  startExercise,
+  stopExercise,
+} from 'react-native-polar-bridge';
+
+const available = await getAvailableOnlineStreamDataTypes(deviceId);
+if (available.includes('ECG')) {
+  const ecg = subscribeToPolarSensor(deviceId, 'ECG', (samples) => {
+    // Each timestamp is a decimal string in nanoseconds since 2000-01-01.
+    console.log(samples);
+  });
+  // Call ecg.remove() when the screen unmounts or you finish recording.
+}
+
+// On a device that supports training sessions, start the running profile.
+await startExercise(deviceId, '1');
+await stopExercise(deviceId, true);
+```
+
+The additional sensor streams deliver one batch per SDK emission. For date-based activity queries, pass inclusive local calendar dates in `YYYY-MM-DD` format. Firmware checks and updates return a `status` field that distinguishes successful results from device-reported failures. See the [SDK feature comparison](POLAR_BLE_SDK_COMPARISON.md) for the full bridge coverage.

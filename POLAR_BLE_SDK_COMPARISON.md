@@ -1,17 +1,17 @@
 # React Native Polar Bridge and Polar BLE SDK feature comparison
 
-This comparison covers `release-0_3_8` at commit `3eff6e0` and Polar BLE SDK **8.5.0**. Android pins 8.5.0, and the iOS podspec uses `~> 8.5.0` with 8.5.0 resolved in the example app. Bridge coverage means the package exposes a JavaScript API backed by a native implementation. Actual availability depends on the Polar model, firmware, and enabled device features. This is a source review without hardware testing.
+This comparison covers the `release-0.4.0` branch against the tagged Polar BLE SDK **8.6.0** sources. The bridge pins Android to 8.6.0, and CocoaPods resolves the example app to 8.6.0. Actual feature availability depends on the Polar model, firmware, and enabled device features.
 
-[Android dependency](android/build.gradle) · [iOS dependency](PolarBridge.podspec) · [iOS lockfile](example/ios/Podfile.lock) · [Polar SDK 8.5.0](https://github.com/polarofficial/polar-ble-sdk/tree/8.5.0) · [Polar device documentation](https://github.com/polarofficial/polar-ble-sdk/tree/8.5.0/documentation/products)
+[Android dependency](android/build.gradle) · [iOS dependency](PolarBridge.podspec) · [iOS lockfile](example/ios/Podfile.lock) · [Polar SDK 8.6.0](https://github.com/polarofficial/polar-ble-sdk/tree/8.6.0)
 
 ## Features available through the bridge
 
 | Capability | Android | iOS | Bridge API and SDK differences |
 | --- | --- | --- | --- |
-| Discover, connect, and disconnect | Yes | Yes | `scanDevices`, `connectToDevice`, and `disconnectFromDevice`. Scan results are delivered through `polarEmitter`. The bridge does not expose the SDK’s scan filters, general lifecycle callbacks, or automatic reconnection setting as configurable JavaScript APIs. |
+| Discover, connect, and disconnect | Yes | Yes | `scanDevices`, `connectToDevice`, and `disconnectFromDevice`. Scan results are delivered through `polarEmitter`. SDK scan filters and general lifecycle callbacks remain unavailable through JavaScript. |
 | Battery level and charger state | Yes | Yes | `getBatteryLevel` and `getChargerState`. Charger state depends on device support and can return `UNKNOWN`. |
 | Live heart rate, accelerometer, gyroscope, and PPG | Yes | Yes | `fetchHrData`, `fetchAccData`, `fetchGyrData`, and `fetchPpgData`, with corresponding `dispose*Stream` calls and events. JavaScript controls the event batching interval. Native code handles the SDK’s sensor settings. |
-| SDK mode | Yes | Yes | `enableSdkMode` and `disableSdkMode`. The SDK’s mode status query is unavailable from JavaScript. |
+| SDK mode | Yes | Yes | `enableSdkMode` and `disableSdkMode`. Use `isSdkModeEnabled` to query the device. |
 | Device clock | Yes | Yes | `getDeviceTime` and `setDeviceTime`. The setter uses the phone’s current time and time zone. The SDK also accepts caller-supplied values. |
 | Disk space and factory reset | Yes | Yes | `getDiskSpace` and `doFactoryReset`. The bridge preserves pairing information on reset and does not return a completion promise. |
 | Start, stop, and trigger device-side recording | Yes | Yes | `startOfflineRecording`, `stopOfflineRecording`, and `setPolarRecordingTrigger`. The bridge accepts HR, ACC, GYR, PPG, MAG, and PPI feature identifiers. Trigger modes include disabled, system start, and exercise start. Native code supplies recording settings and the recording secret. |
@@ -21,25 +21,40 @@ This comparison covers `release-0_3_8` at commit `3eff6e0` and Polar BLE SDK **8
 
 [JavaScript exports](src/index.tsx) · [Android implementation](android/src/main/java/com/polarbridge/PolarBridgeModule.kt) · [iOS implementation](ios/PolarBridge.swift) · [iOS recovery setup](README.md#ios-bluetooth-state-restoration) · [Recording storage exports](src/recordingStorage.ts)
 
-The offline recording feature identifiers control which recordings the bridge can request from the sensor. An SDK recording already on the sensor can have a type outside that list, and download support depends on what the native JSON serializers can decode and write. MAG and PPI are selectable for offline recording and have no live stream API in the bridge.
+The offline recording feature identifiers control which recordings the bridge can request from the sensor. An SDK recording already on the sensor can have a type outside that list, and download support depends on what the native JSON serializers can decode and write. MAG and PPI are also available through `subscribeToPolarSensor` as `MAGNETOMETER` and `PPI`.
 
 [Android JSON serializer](android/src/main/java/com/polarbridge/PolarOfflineRecordingJson.kt) · [iOS JSON serializer](ios/PolarOfflineRecordingFile.swift)
 
-## SDK capabilities without a public bridge API
+## Additional bridge coverage in 0.4.0
 
-| SDK capability | Coverage in Polar BLE SDK 8.5.0 |
+| Capability | Bridge API |
 | --- | --- |
-| Additional live streams | ECG, magnetometer, PPI, pressure, temperature, and skin temperature on both native platforms. The Android SDK interface also declares location streaming. |
-| Heart-rate broadcasts | Listen for advertised heart rate without opening a normal streaming connection. |
-| Capability and settings discovery | Query supported stream and offline recording types, current and full sensor settings, feature readiness, and SDK mode status. The native bridge uses some of these internally. |
-| Advanced device-side recording | Query active recordings and configured triggers, list and fetch split recordings, and supply custom settings and recording secrets. |
-| H10 exercise recording | Dedicated H10 recording lifecycle, status, and exercise file access. This SDK API is separate from generic offline recording. |
-| Workout history and training sessions | Offline Exercise V2 and training-session APIs for supported devices. |
-| Activity, sleep, and temperature records | Device-dependent activity and sleep data, plus temperature history through dedicated SDK APIs. |
-| Firmware and device configuration | Firmware updates, watch faces, and lower-level device settings or controls. |
-| Other native APIs | Derived measurements, device-to-host notifications, device telemetry, logging, REST services, and SDK test interfaces. The Android SDK also declares a companion-device API. |
+| Live measurements | `subscribeToPolarSensor` supports ECG, magnetometer, PPI, pressure, temperature, skin temperature, and Android location. `subscribeToPolarHrBroadcasts` listens for heart rate from BLE advertisements. |
+| Discovery and controls | SDK feature readiness, available stream and recording types, current and full measurement settings, RSSI, removed pairing detection, automatic reconnection, Polar filtering, device power and connection modes. |
+| Offline recording | `getOfflineRecordingStatus` and `getOfflineRecordingTriggerSetup` return active measurements and configured triggers. List and download split offline recordings. |
+| H10 | Start, stop, query status, list, fetch, and remove on-device exercise recordings. |
+| Offline Exercise V2 | Start, stop, query support and status, list, fetch, and remove stored exercises. |
+| Training | Start by numeric sport ID, pause, resume, stop with an explicit save flag, and query exercise status and its raw sport ID. |
+| Activity and sleep | Read daily steps, distance, calories, and Nightly Recharge. Read sleep-recording state or status and stop sleep recording. |
+| Firmware | Check availability and request an update from Polar or a supplied firmware URL. The update promise resolves with its terminal status. |
+| Derived measurements | Query groups and supported methods. Start and stop derived offline recordings using the bridge recording key. |
+| Watch faces, LED, and files | Read or configure watch-face complications, set SDK and PPI LEDs, export device logs, and list, read, write, create folders, or delete files over Polar File Transfer. The SDK classifies low-level file APIs as experimental. |
 
-[Polar Android 8.5.0 API interfaces](https://github.com/polarofficial/polar-ble-sdk/tree/8.5.0/sources/Android/android-communications/library/src/sdk/java/com/polar/sdk/api) · [Polar iOS 8.5.0 API interfaces](https://github.com/polarofficial/polar-ble-sdk/tree/8.5.0/sources/iOS/ios-communications/Sources/PolarBleSdk/sdk/api)
+## SDK APIs still missing from the bridge
+
+- Android Companion Device Manager integration.
+- Filtered scanning, automatic connection selection, and SDK callback subscriptions for connection, readiness, notifications, and exercise and sleep status.
+- Caller-supplied offline recording settings and encryption secrets.
+- Training-session history and transfer progress. Activity reports beyond steps, distance and calories, including sleep analysis, temperature history, and SpO₂.
+- First-time setup, full user-device settings, log configuration, device telemetry, and REST services.
+
+## Compatibility with SDK 8.6.0
+
+- The Android SDK now leaves companion service registration to the host app. This bridge does not declare a companion service, so existing bridge connections require no manifest change.
+- The exercise API accepts numeric sport IDs. The bridge sends them as decimal strings to preserve the SDK’s signed 64-bit range through JavaScript.
+- The SDK changed the time-zone behavior of iOS Nightly Recharge timestamps. The new bridge method returns creation and modification times as Unix epoch milliseconds and the sleep-result date as a local calendar date.
+
+[Polar 8.6.0 release notes](https://github.com/polarofficial/polar-ble-sdk/releases/tag/8.6.0) · [Tagged SDK source diff](https://github.com/polarofficial/polar-ble-sdk/compare/8.5.0...8.6.0)
 
 ## Recording terminology
 

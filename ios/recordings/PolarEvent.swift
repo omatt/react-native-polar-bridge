@@ -1,5 +1,6 @@
 enum PolarEvent: String, CaseIterable {
     case onDeviceFound
+    case PolarDeviceState
     case onScanError
     case onScanComplete
     case PolarHrData
@@ -16,4 +17,5 @@ enum PolarEvent: String, CaseIterable {
     case PolarRecordingError
     case PolarOfflineDownloadProgress
     case PolarPpgComplete
+    case PolarSensorStream
 }
