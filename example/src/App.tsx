@@ -4,7 +4,9 @@ import {
   StyleSheet,
   Button,
   Modal,
-  Alert, ScrollView, Switch,
+  Alert,
+  ScrollView,
+  Switch,
 } from 'react-native';
 import {
   connectToDevice,
@@ -27,7 +29,6 @@ import {
   OfflineRecordingTriggerMode,
   getDiskSpace,
   getOfflineRecordingStatus,
-  OfflineRecordingFeature,
   deleteAllOfflineRecordings,
   downloadAllOfflineRecordings,
   startOfflineRecording,
@@ -37,8 +38,12 @@ import {
   polarEmitter,
   doFactoryReset,
 } from 'react-native-polar-bridge';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import OfflineRecordingsScreen from './OfflineRecordingsScreen';
+import {
+  getDeviceCapabilities,
+  type DeviceCapabilities,
+} from './utils/deviceCapabilities';
 
 import {
   formatDateYYYYMMDDHHMMSS,
@@ -54,7 +59,6 @@ import type {
   AccData,
   BatteryLevel,
   ChargerState,
-  DeviceConnected,
   DeviceTime,
   DiskSpace,
   GyrData,
@@ -62,8 +66,15 @@ import type {
   PpgData,
   ScannedDevice,
 } from '../../src/PolarDataModel';
-import {checkPermission, requestPermissions} from "./utils/permissions_manager";
-import {clearConnectedPolarDeviceId, getConnectedPolarDeviceId, setConnectedPolarDeviceId} from "./utils/storage";
+import {
+  checkPermission,
+  requestPermissions,
+} from './utils/permissions_manager';
+import {
+  clearConnectedPolarDeviceId,
+  getConnectedPolarDeviceId,
+  setConnectedPolarDeviceId,
+} from './utils/storage';
 
 const displayDialogNoConnectedDevice = () => {
   console.log('Empty Device ID or no connected Device');
@@ -72,15 +83,30 @@ const displayDialogNoConnectedDevice = () => {
   ]);
 };
 
+type DeviceState = {
+  deviceId: string;
+  address?: string;
+  state: 'connected' | 'disconnected' | 'capabilitiesChanged';
+};
+
+const isSameDevice = (identifier: string, event: DeviceState) =>
+  [event.deviceId, event.address].some(
+    (value) => value?.toUpperCase() === identifier.toUpperCase()
+  );
+
 const recordingTriggerOptions = [
-  { label: 'System Start', mode: OfflineRecordingTriggerMode.TRIGGER_SYSTEM_START },
-  { label: 'Exercise Start', mode: OfflineRecordingTriggerMode.TRIGGER_EXERCISE_START },
+  {
+    label: 'System Start',
+    mode: OfflineRecordingTriggerMode.TRIGGER_SYSTEM_START,
+  },
+  {
+    label: 'Exercise Start',
+    mode: OfflineRecordingTriggerMode.TRIGGER_EXERCISE_START,
+  },
   { label: 'Disabled', mode: OfflineRecordingTriggerMode.TRIGGER_DISABLED },
 ] as const;
 
 export default function App() {
-  const deviceId = 'D8207828';
-
   useEffect(() => {
     checkPermission().then((isGranted: boolean) => {
       if (!isGranted) {
@@ -90,8 +116,10 @@ export default function App() {
   }, []);
 
   const [showRecordings, setShowRecordings] = useState(false);
-  const [showRecordingTriggerPicker, setShowRecordingTriggerPicker] = useState(false);
-  const [isCheckingRecordingStatus, setIsCheckingRecordingStatus] = useState(false);
+  const [showRecordingTriggerPicker, setShowRecordingTriggerPicker] =
+    useState(false);
+  const [isCheckingRecordingStatus, setIsCheckingRecordingStatus] =
+    useState(false);
   const closeRecordings = useCallback(() => setShowRecordings(false), []);
   const [heartRate, setHeartRate] = useState<HrData>();
   const [accelerometer, setAccelerometer] = useState<AccData>();
@@ -110,24 +138,166 @@ export default function App() {
   const [isPpgStreamToggled, setIsPpgStreamToggled] = useState(false);
   const togglePpgStreamStatus = () => setIsPpgStreamToggled((prev) => !prev);
 
-  const [isSdkModeToggled, setIsSdkModeToggled] = useState(false);
-  const toggleSdkModeStatus = () => setIsSdkModeToggled((prev) => !prev);
-
   const [devices, setDevices] = useState<ScannedDevice[]>([]);
+  const [isScanning, setIsScanning] = useState(false);
+  const scanning = useRef(false);
+  const stopScan = useCallback(() => {
+    if (!scanning.current) return;
+    scanning.current = false;
+    setIsScanning(false);
+    scanDevices(); // The bridge's scan method toggles an active scan off.
+  }, []);
   const [connectedDeviceId, setConnectedDeviceId] = useState<string | null>(
     null
   );
 
   const [isLogCSVEnabled, setIsLogCSVEnabled] = useState(false);
-  const toggleLogCSVSwitch = () => setIsLogCSVEnabled(prev => !prev);
+  const toggleLogCSVSwitch = () => setIsLogCSVEnabled((prev) => !prev);
 
-  const offlineRecordingFeatureList = [OfflineRecordingFeature.OFFLINE_HR,
-    OfflineRecordingFeature.OFFLINE_ACC,
-    OfflineRecordingFeature.OFFLINE_GYR,
-    OfflineRecordingFeature.OFFLINE_PPG,
-    // OfflineRecordingFeature.OFFLINE_MAG,
-    // OfflineRecordingFeature.OFFLINE_PPI
-  ];
+  const desiredDevice = useRef<string | null>(null);
+  const connectionAttempt = useRef<object | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [capabilitySnapshot, setCapabilitySnapshot] = useState<{
+    deviceId: string;
+    features: DeviceCapabilities;
+  }>();
+  const capabilities =
+    capabilitySnapshot?.deviceId === connectedDeviceId
+      ? capabilitySnapshot?.features
+      : undefined;
+  const offlineRecordingFeatureList =
+    capabilities?.offlineRecordingFeatures ?? [];
+
+  const resetDeviceView = useCallback(() => {
+    setConnectedDeviceId(null);
+    setCapabilitySnapshot(undefined);
+    setShowRecordings(false);
+    setShowRecordingTriggerPicker(false);
+    setIsHRStreamToggled(false);
+    setIsAccStreamToggled(false);
+    setIsGyrStreamToggled(false);
+    setIsPpgStreamToggled(false);
+  }, []);
+
+  const handleConnect = useCallback(
+    async (deviceId: string) => {
+      if (connectionAttempt.current) return;
+      if (desiredDevice.current && desiredDevice.current !== deviceId) {
+        disconnectFromDevice(desiredDevice.current);
+      }
+      const attempt = {};
+      connectionAttempt.current = attempt;
+      desiredDevice.current = deviceId;
+      setIsConnecting(true);
+
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          connectToDevice(deviceId),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error('The device did not respond.')),
+              15000
+            );
+          }),
+        ]);
+        if (connectionAttempt.current !== attempt) return;
+        stopScan();
+        setDevices([]);
+        setConnectedDeviceId(deviceId);
+        void setConnectedPolarDeviceId(deviceId);
+      } catch (error) {
+        if (connectionAttempt.current !== attempt) return;
+        desiredDevice.current = null;
+        disconnectFromDevice(deviceId);
+        Alert.alert(
+          'Could not connect to Polar device',
+          (error as Error).message
+        );
+      } finally {
+        clearTimeout(timeout);
+        if (connectionAttempt.current === attempt) {
+          connectionAttempt.current = null;
+          setIsConnecting(false);
+        }
+      }
+    },
+    [stopScan]
+  );
+
+  useEffect(() => {
+    const listener = polarEmitter.addListener(
+      emittedEventId.POLAR_DEVICE_STATE,
+      (event: DeviceState) => {
+        const deviceId = desiredDevice.current;
+        if (!deviceId || !isSameDevice(deviceId, event)) return;
+        if (event.state === 'disconnected') {
+          resetDeviceView();
+        } else if (event.state === 'connected' && !connectionAttempt.current) {
+          stopScan();
+          setDevices([]);
+          setConnectedDeviceId(deviceId);
+        }
+      }
+    );
+    let active = true;
+    void getConnectedPolarDeviceId()
+      .then((id) => {
+        if (active && id && !desiredDevice.current) void handleConnect(id);
+      })
+      .catch((error) =>
+        console.warn('Could not restore the Polar connection', error)
+      );
+
+    return () => {
+      active = false;
+      connectionAttempt.current = null;
+      listener.remove();
+    };
+  }, [handleConnect, resetDeviceView, stopScan]);
+
+  useEffect(() => {
+    if (!connectedDeviceId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let loading = false;
+    let refreshRequested = false;
+
+    const refresh = async () => {
+      if (!active) return;
+      if (loading) {
+        refreshRequested = true;
+        return;
+      }
+      loading = true;
+      do {
+        refreshRequested = false;
+        const features = await getDeviceCapabilities(connectedDeviceId);
+        if (!active) return;
+        setCapabilitySnapshot({ deviceId: connectedDeviceId, features });
+      } while (refreshRequested);
+      loading = false;
+    };
+
+    const listener = polarEmitter.addListener(
+      emittedEventId.POLAR_DEVICE_STATE,
+      (event: DeviceState) => {
+        if (
+          event.state === 'capabilitiesChanged' &&
+          isSameDevice(connectedDeviceId, event)
+        ) {
+          clearTimeout(timer);
+          timer = setTimeout(() => void refresh(), 75);
+        }
+      }
+    );
+    void refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      listener.remove();
+    };
+  }, [connectedDeviceId]);
 
   /**
    * Scan Devices
@@ -150,6 +320,8 @@ export default function App() {
     const onScanError = polarEmitter.addListener(
       emittedEventId.SCAN_DEVICE_ERROR,
       (err) => {
+        scanning.current = false;
+        setIsScanning(false);
         console.error('Scan error:', err.message);
       }
     );
@@ -157,11 +329,10 @@ export default function App() {
     const onScanComplete = polarEmitter.addListener(
       emittedEventId.SCAN_DEVICE_COMPLETE,
       () => {
-        console.log('Scan complete');
+        scanning.current = false;
+        setIsScanning(false);
       }
     );
-
-    resumeConnection().then();
 
     return () => {
       onDeviceFound.remove();
@@ -169,15 +340,6 @@ export default function App() {
       onScanComplete.remove();
     };
   }, []);
-
-  const resumeConnection = async () => {
-    // Handle resume connection
-    const connectedDeviceId = await getConnectedPolarDeviceId();
-    if(connectedDeviceId){
-      console.log('DEBUG', `Resume connection ${connectedDeviceId}`);
-      handleConnect(connectedDeviceId);
-    }
-  };
 
   /**
    * Listen for device data stream from Android PolarBLE SDK
@@ -354,31 +516,6 @@ export default function App() {
       completePpgListener.remove();
     };
   }, [isLogCSVEnabled]);
-  //
-  // useEffect(() => {
-  //   const downloadOfflineRecordingListener = polarEmitter.addListener(
-  //     emittedEventId.POLAR_OFFLINE_RECORDING,
-  //     (offlineRecording: any) => {
-  //       console.log(`${offlineRecording}`);
-  //     }
-  //   );
-  //   return () =>{
-  //     downloadOfflineRecordingListener.remove();
-  //   };
-  // }, []);
-
-  const handleConnect = (deviceId: string) => {
-    console.log('DEBUG ME handleConnect');
-    connectToDevice(deviceId).then((device: DeviceConnected) =>{
-      console.log(`DEBUG ME Connected Polar Device: ${device.connectedDeviceId} Battery Level: ${device.batteryLevel}%`);
-      setConnectedDeviceId(deviceId);
-      setConnectedPolarDeviceId(deviceId).then();
-    });
-  };
-  //
-  // const handleDisconnect = () => {
-  //   disconnectFromDevice(deviceId);
-  // };
 
   const BUFFER_MS = 250;
 
@@ -423,14 +560,19 @@ export default function App() {
   };
 
   const handleScanDevices = () => {
+    if (scanning.current) {
+      stopScan();
+      return;
+    }
     setDevices([]);
+    scanning.current = true;
+    setIsScanning(true);
     scanDevices();
   };
 
   const handleSdkMode = () => {
     if (connectedDeviceId != null) {
-      toggleSdkModeStatus();
-      if(isSdkModeToggled) {
+      if (capabilities?.sdkMode) {
         disableSdkMode(connectedDeviceId);
       } else {
         enableSdkMode(connectedDeviceId);
@@ -451,38 +593,48 @@ export default function App() {
     setIsPpgStreamToggled(false);
   };
 
-  const getPolarDeviceTime = (connectedDeviceId: string)=>{
-    getDeviceTime(connectedDeviceId).then((deviceTime: DeviceTime) =>{
+  const getPolarDeviceTime = (connectedDeviceId: string) => {
+    getDeviceTime(connectedDeviceId).then((deviceTime: DeviceTime) => {
       const timeNowInMs = Date.now();
-      console.log('Device Time', `${new Date()} ms: ${timeNowInMs} converted timeInMs: ${formatDateYYYYMMDDHHMMSS(timeNowInMs)}`)
-      console.log('Polar Device Time',
+      console.log(
+        'Device Time',
+        `${new Date()} ms: ${timeNowInMs} converted timeInMs: ${formatDateYYYYMMDDHHMMSS(timeNowInMs)}`
+      );
+      console.log(
+        'Polar Device Time',
         `${deviceTime.time} ms: ${deviceTime.timeMs} converted timeInMs: ${formatDateYYYYMMDDHHMMSS(deviceTime.timeMs)}`
       );
-      console.log('Polar Device Time',
+      console.log(
+        'Polar Device Time',
         `diff: ${timeNowInMs - deviceTime.timeMs}`
       );
     });
-  }
+  };
 
-  const getPolarDiskSpace = (connectedDeviceId: string)=>{
-    getDiskSpace(connectedDeviceId).then((diskSpace: DiskSpace) =>{
-      console.log('Polar Disk Space', `Disk space: ${diskSpace.freeSpace} / ${diskSpace.totalSpace} Bytes`);
+  const getPolarDiskSpace = (connectedDeviceId: string) => {
+    getDiskSpace(connectedDeviceId).then((diskSpace: DiskSpace) => {
+      console.log(
+        'Polar Disk Space',
+        `Disk space: ${diskSpace.freeSpace} / ${diskSpace.totalSpace} Bytes`
+      );
     });
-  }
+  };
 
-  const startPolarOfflineRecording = (connectedDeviceId: string)=>{
-    getPolarDiskSpace(connectedDeviceId);
-    startOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then((data) =>{
-      console.log('Polar Start Offline Recording', `Result: ${data.result}`);
-    });
-  }
+  const startPolarOfflineRecording = (connectedDeviceId: string) => {
+    startOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then(
+      (data) => {
+        console.log('Polar Start Offline Recording', `Result: ${data.result}`);
+      }
+    );
+  };
 
-  const stopPolarOfflineRecording = (connectedDeviceId: string)=>{
-    getPolarDiskSpace(connectedDeviceId);
-    stopOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then((data) =>{
-      console.log('Polar Stop Offline Recording', `Result: ${data.result}`);
-    });
-  }
+  const stopPolarOfflineRecording = (connectedDeviceId: string) => {
+    stopOfflineRecording(connectedDeviceId, offlineRecordingFeatureList).then(
+      (data) => {
+        console.log('Polar Stop Offline Recording', `Result: ${data.result}`);
+      }
+    );
+  };
 
   const checkOfflineRecordingStatus = async () => {
     if (connectedDeviceId == null) {
@@ -500,11 +652,56 @@ export default function App() {
           : 'No offline recording is in progress.'
       );
     } catch (error) {
-      Alert.alert('Could not check offline recording status', (error as Error).message);
+      Alert.alert(
+        'Could not check offline recording status',
+        (error as Error).message
+      );
     } finally {
       setIsCheckingRecordingStatus(false);
     }
   };
+
+  const handleDisconnect = () => {
+    if (!connectedDeviceId) return;
+    desiredDevice.current = null;
+    stopAllStream();
+    disconnectFromDevice(connectedDeviceId);
+    resetDeviceView();
+    void clearConnectedPolarDeviceId().catch((error) =>
+      console.warn('Could not clear the saved Polar device', error)
+    );
+  };
+
+  if (!connectedDeviceId) {
+    return (
+      <ScrollView style={styles.scrollContainer}>
+        <View style={styles.container}>
+          <View style={styles.buttonContainer}>
+            <Button
+              title={isScanning ? 'Stop Scan' : 'Scan Devices'}
+              onPress={handleScanDevices}
+            />
+          </View>
+          {devices
+            .filter((device) => device.isConnectable !== false)
+            .map((device) => (
+              <View key={device.deviceId} style={styles.deviceItem}>
+                <View>
+                  <Text>ID: {device.deviceId}</Text>
+                  <Text>Name: {device.name || 'N/A'}</Text>
+                  <Text>RSSI: {device.rssi ?? 'N/A'}</Text>
+                </View>
+                <Button
+                  title="Connect"
+                  disabled={isConnecting}
+                  onPress={() => void handleConnect(device.deviceId)}
+                />
+              </View>
+            ))}
+        </View>
+      </ScrollView>
+    );
+  }
 
   if (showRecordings) {
     return (
@@ -519,306 +716,323 @@ export default function App() {
   return (
     <ScrollView style={styles.scrollContainer}>
       <View style={styles.container}>
-        {/*<Text>Result: {result}</Text>*/}
+        <Text style={styles.label}>Connected: {connectedDeviceId}</Text>
         <View style={styles.buttonContainer}>
-          <Button title={`Connect ${deviceId}`}
-                  onPress={() =>{handleConnect(deviceId)}} />
+          <Button title="Disconnect" onPress={handleDisconnect} />
         </View>
-        {/*<View style={styles.buttonContainer}>*/}
-        {/*  <Button title="Disconnect" onPress={handleDisconnect}/></View>*/}
-        <View style={styles.buttonContainer}>
-          <Button
-            title={devices.length > 0 ? 'Clear Scanned Devices' : 'Scan Devices'}
-            onPress={() => {
-              handleScanDevices();
-            }}
-          />
-        </View>
-        {devices.length > 0 && (
-          <View style={{ marginTop: 30, width: '100%' }}>
-            <Text style={{ fontWeight: 'bold', marginBottom: 10 }}>
-              Scanned Devices:
-            </Text>
-            {devices.map((device) => {
-              const isConnected = connectedDeviceId === device.deviceId;
-              return (
-                <View key={device.deviceId} style={styles.deviceItem}>
-                  <View>
-                    <Text>ID: {device.deviceId}</Text>
-                    <Text>Name: {device.name || 'N/A'}</Text>
-                    <Text>RSSI: {device.rssi || 'N/A'}</Text>
-                  </View>
-                  <Button
-                    title={isConnected ? 'Disconnect' : 'Connect'}
-                    onPress={() => {
-                      if (isConnected) {
-                        // Disable SDK Mode if enabled
-                        if(isSdkModeToggled) handleSdkMode();
-                        stopAllStream();
-                        disconnectFromDevice(device.deviceId);
-                        setConnectedDeviceId(null);
-                        clearConnectedPolarDeviceId().then();
-                      } else {
-                        if (
-                          connectedDeviceId &&
-                          connectedDeviceId !== device.deviceId
-                        ) {
-                          // Disable SDK Mode if enabled
-                          if(isSdkModeToggled) handleSdkMode();
-                          stopAllStream();
-                          disconnectFromDevice(connectedDeviceId);
-                        }
-                        handleConnect(device.deviceId);
-                      }
-                    }}
-                  />
-                </View>
-              );
-            })}
+        {capabilities?.sdkMode != null && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title={
+                capabilities?.sdkMode ? 'Disable SDK Mode' : 'Enable SDK Mode'
+              }
+              onPress={() => {
+                // Dispose all existing streams. SDK mode enable command stops all the streams
+                // but client is not informed. This is workaround for the bug.
+                stopAllStream();
+                handleSdkMode();
+              }}
+            />
           </View>
         )}
-        <View style={styles.buttonContainer}>
-          <Button
-            title={isSdkModeToggled ? 'Disable SDK Mode' : 'Enable SDK Mode'}
-            onPress={() => {
-              // Dispose all existing streams. SDK mode enable command stops all the streams
-              // but client is not informed. This is workaround for the bug.
-              stopAllStream();
-              handleSdkMode();
-            }}
-          />
-        </View>
-        <View style={styles.switchContainer}>
-          <Switch
-            trackColor={{false: '#767577', true: '#81b0ff'}}
-            thumbColor={isLogCSVEnabled ? '#f5dd4b' : '#f4f3f4'}
-            ios_backgroundColor="#3e3e3e"
-            onValueChange={toggleLogCSVSwitch}
-            value={isLogCSVEnabled}
-          />
-          <Text style={styles.label}>Store Stream into CSV</Text>
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title={
-              isHRStreamToggled
-                ? 'Stop Streaming HR Data'
-                : 'Start Streaming HR Data'
-            }
-            onPress={() => {
-              if (isHRStreamToggled) {
-                toggleHRStreamStatus();
-                disposeHrStream();
-              } else handleFetchHrData();
-            }}
-          />
-          <Text style={styles.reading}>
-            Heart rate: {!isHRStreamToggled ? 'Stopped' : heartRate ? (
-              `${heartRate.hr} bpm`
-            ) : 'Waiting for data'}
-          </Text>
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title={
-              isAccStreamToggled
-                ? 'Stop Streaming ACC Data'
-                : 'Start Streaming ACC Data'
-            }
-            onPress={() => {
-              if (isAccStreamToggled) {
-                toggleAccStreamStatus();
-                disposeAccStream();
-              } else handleFetchAccData();
-            }}
-          />
-          <Text style={styles.reading}>
-            Accelerometer: {!isAccStreamToggled ? 'Stopped' : accelerometer ? (
-              `X ${accelerometer.accX}   Y ${accelerometer.accY}   Z ${accelerometer.accZ} mg`
-            ) : 'Waiting for data'}
-          </Text>
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title={
-              isGyrStreamToggled
-                ? 'Stop Streaming GYR Data'
-                : 'Start Streaming GYR Data'
-            }
-            onPress={() => {
-              if (isGyrStreamToggled) {
-                toggleGyrStreamStatus();
-                disposeGyrStream();
-              } else handleFetchGyrData();
-            }}
-          />
-          <Text style={styles.reading}>
-            Gyroscope: {!isGyrStreamToggled ? 'Stopped' : gyroscope ? (
-              `X ${gyroscope.gyrX}   Y ${gyroscope.gyrY}   Z ${gyroscope.gyrZ} °/s`
-            ) : 'Waiting for data'}
-          </Text>
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title={
-              isPpgStreamToggled
-                ? 'Stop Streaming PPG Data'
-                : 'Start Streaming PPG Data'
-            }
-            onPress={() => {
-              if (isPpgStreamToggled) {
-                togglePpgStreamStatus();
-                disposePpgStream();
-              } else handleFetchPpgData();
-            }}
-          />
-          <Text style={styles.reading}>
-            PPG: {!isPpgStreamToggled ? 'Stopped' : ppg ? (
-              `PPG0 ${ppg.ppg0}   PPG1 ${ppg.ppg1}   PPG2 ${ppg.ppg2}   Ambient ${ppg.ambient}`
-            ) : 'Waiting for data'}
-          </Text>
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title="Get Battery Level"
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                getBatteryLevel(connectedDeviceId).then((result: BatteryLevel) => {
-                  console.log('Polar battery level', `Result: ${result.batteryLevel}`);
-                });
-              } else {
-                displayDialogNoConnectedDevice();
+        {capabilities &&
+          (capabilities.hr ||
+            capabilities.accelerometer ||
+            capabilities.gyroscope ||
+            capabilities.ppg) && (
+            <View style={styles.switchContainer}>
+              <Switch
+                trackColor={{ false: '#767577', true: '#81b0ff' }}
+                thumbColor={isLogCSVEnabled ? '#f5dd4b' : '#f4f3f4'}
+                ios_backgroundColor="#3e3e3e"
+                onValueChange={toggleLogCSVSwitch}
+                value={isLogCSVEnabled}
+              />
+              <Text style={styles.label}>Store Stream into CSV</Text>
+            </View>
+          )}
+        {capabilities?.hr && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title={
+                isHRStreamToggled
+                  ? 'Stop Streaming HR Data'
+                  : 'Start Streaming HR Data'
               }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title="Get Battery State"
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                getChargerState(connectedDeviceId).then((result: ChargerState) => {
-                  console.log('Polar charger state', `Result: ${result.chargerState}`);
-                });
-              } else {
-                displayDialogNoConnectedDevice();
+              onPress={() => {
+                if (isHRStreamToggled) {
+                  toggleHRStreamStatus();
+                  disposeHrStream();
+                } else handleFetchHrData();
+              }}
+            />
+            <Text style={styles.reading}>
+              Heart rate:{' '}
+              {!isHRStreamToggled
+                ? 'Stopped'
+                : heartRate
+                  ? `${heartRate.hr} bpm`
+                  : 'Waiting for data'}
+            </Text>
+          </View>
+        )}
+        {capabilities?.accelerometer && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title={
+                isAccStreamToggled
+                  ? 'Stop Streaming ACC Data'
+                  : 'Start Streaming ACC Data'
               }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Set Device Time'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                setDeviceTime(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
+              onPress={() => {
+                if (isAccStreamToggled) {
+                  toggleAccStreamStatus();
+                  disposeAccStream();
+                } else handleFetchAccData();
+              }}
+            />
+            <Text style={styles.reading}>
+              Accelerometer:{' '}
+              {!isAccStreamToggled
+                ? 'Stopped'
+                : accelerometer
+                  ? `X ${accelerometer.accX}   Y ${accelerometer.accY}   Z ${accelerometer.accZ} mg`
+                  : 'Waiting for data'}
+            </Text>
+          </View>
+        )}
+        {capabilities?.gyroscope && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title={
+                isGyrStreamToggled
+                  ? 'Stop Streaming GYR Data'
+                  : 'Start Streaming GYR Data'
               }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Get Device Time'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                getPolarDeviceTime(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
+              onPress={() => {
+                if (isGyrStreamToggled) {
+                  toggleGyrStreamStatus();
+                  disposeGyrStream();
+                } else handleFetchGyrData();
+              }}
+            />
+            <Text style={styles.reading}>
+              Gyroscope:{' '}
+              {!isGyrStreamToggled
+                ? 'Stopped'
+                : gyroscope
+                  ? `X ${gyroscope.gyrX}   Y ${gyroscope.gyrY}   Z ${gyroscope.gyrZ} °/s`
+                  : 'Waiting for data'}
+            </Text>
+          </View>
+        )}
+        {capabilities?.ppg && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title={
+                isPpgStreamToggled
+                  ? 'Stop Streaming PPG Data'
+                  : 'Start Streaming PPG Data'
               }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Get Disk Space'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                getPolarDiskSpace(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
+              onPress={() => {
+                if (isPpgStreamToggled) {
+                  togglePpgStreamStatus();
+                  disposePpgStream();
+                } else handleFetchPpgData();
+              }}
+            />
+            <Text style={styles.reading}>
+              PPG:{' '}
+              {!isPpgStreamToggled
+                ? 'Stopped'
+                : ppg
+                  ? `PPG0 ${ppg.ppg0}   PPG1 ${ppg.ppg1}   PPG2 ${ppg.ppg2}   Ambient ${ppg.ambient}`
+                  : 'Waiting for data'}
+            </Text>
+          </View>
+        )}
+        {capabilities?.battery && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Get Battery Level"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  getBatteryLevel(connectedDeviceId).then(
+                    (result: BatteryLevel) => {
+                      console.log(
+                        'Polar battery level',
+                        `Result: ${result.batteryLevel}`
+                      );
+                    }
+                  );
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {capabilities?.charger && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Get Battery State"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  getChargerState(connectedDeviceId).then(
+                    (result: ChargerState) => {
+                      console.log(
+                        'Polar charger state',
+                        `Result: ${result.chargerState}`
+                      );
+                    }
+                  );
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {capabilities?.clock && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Set Device Time"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  setDeviceTime(connectedDeviceId);
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {capabilities?.clock && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Get Device Time"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  getPolarDeviceTime(connectedDeviceId);
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {capabilities?.deviceControl && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Get Disk Space"
+              onPress={() => getPolarDiskSpace(connectedDeviceId)}
+            />
+          </View>
+        )}
+        {offlineRecordingFeatureList.length > 0 && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Start Offline Recording"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  startPolarOfflineRecording(connectedDeviceId);
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {offlineRecordingFeatureList.length > 0 && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Stop Offline Recording"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  stopPolarOfflineRecording(connectedDeviceId);
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {capabilities?.offlineRecording && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title={
+                isCheckingRecordingStatus
+                  ? 'Checking Recording Status…'
+                  : 'Get Offline Recording Status'
               }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Start Offline Recording'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                startPolarOfflineRecording(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Stop Offline Recording'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                stopPolarOfflineRecording(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title={isCheckingRecordingStatus ? 'Checking Recording Status…' : 'Get Offline Recording Status'}
-            disabled={isCheckingRecordingStatus}
-            onPress={checkOfflineRecordingStatus}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title="Browse Offline Recordings"
-            onPress={() => setShowRecordings(true)}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Delete All Offline Recordings'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                deleteAllOfflineRecordings(connectedDeviceId);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Download All Offline Recordings'
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                downloadAllOfflineRecordings(connectedDeviceId)
-                  .then((paths) => Alert.alert('Offline recordings', `Downloaded ${paths.length} recording(s).`))
-                  .catch((error: Error) => Alert.alert('Download interrupted', error.message));
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
-          />
-        </View>
-        <View style={styles.buttonContainer}>
-          <Button
-            title="Set Recording Trigger"
-            onPress={() => {
-              if (connectedDeviceId != null) {
-                setShowRecordingTriggerPicker(true);
-              } else {
-                displayDialogNoConnectedDevice();
-              }
-            }}
-          />
-        </View>
+              disabled={isCheckingRecordingStatus}
+              onPress={checkOfflineRecordingStatus}
+            />
+          </View>
+        )}
+        {capabilities?.offlineRecording && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Browse Offline Recordings"
+              onPress={() => setShowRecordings(true)}
+            />
+          </View>
+        )}
+        {capabilities?.offlineRecording && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Delete All Offline Recordings"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  deleteAllOfflineRecordings(connectedDeviceId);
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {capabilities?.offlineRecording && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Download All Offline Recordings"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  downloadAllOfflineRecordings(connectedDeviceId)
+                    .then((paths) =>
+                      Alert.alert(
+                        'Offline recordings',
+                        `Downloaded ${paths.length} recording(s).`
+                      )
+                    )
+                    .catch((error: Error) =>
+                      Alert.alert('Download interrupted', error.message)
+                    );
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
+        {offlineRecordingFeatureList.length > 0 && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Set Recording Trigger"
+              onPress={() => {
+                if (connectedDeviceId != null) {
+                  setShowRecordingTriggerPicker(true);
+                } else {
+                  displayDialogNoConnectedDevice();
+                }
+              }}
+            />
+          </View>
+        )}
         <Modal
-          visible={showRecordingTriggerPicker}
+          visible={
+            showRecordingTriggerPicker && offlineRecordingFeatureList.length > 0
+          }
           transparent
           onRequestClose={() => setShowRecordingTriggerPicker(false)}
         >
@@ -834,46 +1048,55 @@ export default function App() {
                   onPress={() => {
                     setShowRecordingTriggerPicker(false);
                     if (connectedDeviceId != null) {
-                      setPolarRecordingTrigger(connectedDeviceId, mode, offlineRecordingFeatureList);
+                      setPolarRecordingTrigger(
+                        connectedDeviceId,
+                        mode,
+                        offlineRecordingFeatureList
+                      );
                     } else {
                       displayDialogNoConnectedDevice();
                     }
                   }}
                 />
               ))}
-              <Button title="Cancel" onPress={() => setShowRecordingTriggerPicker(false)} />
+              <Button
+                title="Cancel"
+                onPress={() => setShowRecordingTriggerPicker(false)}
+              />
             </View>
           </View>
         </Modal>
-        <View style={styles.buttonContainer}>
-          <Button
-            title='Factory Reset'
-            onPress={() => {
-              Alert.alert(
-                'Warning',
-                'Are you sure you want to perform a factory reset on the Polar device?',
-                [
-                  {
-                    text: 'Cancel',
-                    style: 'cancel',
-                  },
-                  {
-                    text: 'Yes',
-                    style: 'destructive',
-                    onPress: () => {
-                      if (connectedDeviceId != null) {
-                        doFactoryReset(connectedDeviceId);
-                      } else {
-                        displayDialogNoConnectedDevice();
-                      }
+        {capabilities?.deviceControl && (
+          <View style={styles.buttonContainer}>
+            <Button
+              title="Factory Reset"
+              onPress={() => {
+                Alert.alert(
+                  'Warning',
+                  'Are you sure you want to perform a factory reset on the Polar device?',
+                  [
+                    {
+                      text: 'Cancel',
+                      style: 'cancel',
                     },
-                  },
-                ],
-                {cancelable: false},
-              );
-            }}
-          />
-        </View>
+                    {
+                      text: 'Yes',
+                      style: 'destructive',
+                      onPress: () => {
+                        if (connectedDeviceId != null) {
+                          doFactoryReset(connectedDeviceId);
+                        } else {
+                          displayDialogNoConnectedDevice();
+                        }
+                      },
+                    },
+                  ],
+                  { cancelable: false }
+                );
+              }}
+            />
+          </View>
+        )}
         {/*<View style={styles.buttonContainer}>*/}
         {/*  <Button title="Request Bluetooth Permission" onPress={ requestBluetoothPermissions }/></View>*/}
       </View>
@@ -892,7 +1115,7 @@ const styles = StyleSheet.create({
 
   scrollContainer: {
     flex: 1,
-    backgroundColor: '#FFF'
+    backgroundColor: '#FFF',
   },
 
   switchContainer: {
