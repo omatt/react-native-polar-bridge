@@ -10,6 +10,7 @@ import {
   getDiskSpace,
   setDeviceTime,
 } from 'react-native-polar-bridge';
+import type { DiskSpace } from '../../../src/PolarDataModel';
 import { useSensorStreams } from '../hooks/useSensorStreams';
 import OfflineRecordingsScreen from '../OfflineRecordingsScreen';
 import type { DeviceCapabilities } from '../utils/deviceCapabilities';
@@ -47,6 +48,33 @@ export function ConnectedDeviceScreen({
       active = false;
     };
   }, [batteryAvailable, deviceId]);
+
+  const [diskSpace, setDiskSpace] = useState<DiskSpace>();
+  const [readingDiskSpace, setReadingDiskSpace] = useState(false);
+  const usedSpace = diskSpace ? diskSpace.totalSpace - diskSpace.freeSpace : 0;
+  const percentUsed = diskSpace ? (usedSpace / diskSpace.totalSpace) * 100 : 0;
+
+  const readDiskSpace = async () => {
+    setReadingDiskSpace(true);
+    try {
+      const result = await getDiskSpace(deviceId);
+      const { freeSpace, totalSpace } = result;
+      if (
+        !Number.isFinite(totalSpace) ||
+        totalSpace <= 0 ||
+        !Number.isFinite(freeSpace) ||
+        freeSpace < 0 ||
+        freeSpace > totalSpace
+      ) {
+        throw new Error('The device reported invalid disk space.');
+      }
+      setDiskSpace(result);
+    } catch (error) {
+      Alert.alert('Could not read Polar disk space', (error as Error).message);
+    } finally {
+      setReadingDiskSpace(false);
+    }
+  };
 
   const [showRecordings, setShowRecordings] = useState(false);
   const closeRecordings = useCallback(() => setShowRecordings(false), []);
@@ -180,10 +208,37 @@ export function ConnectedDeviceScreen({
         </>
       )}
       {capabilities?.deviceControl && (
-        <ActionButton
-          title="Get Disk Space"
-          onPress={() => log('Polar disk space', getDiskSpace(deviceId))}
-        />
+        <>
+          {diskSpace && (
+            <View style={styles.diskUsage} accessibilityLiveRegion="polite">
+              <Text style={styles.reading}>
+                Polar storage · {percentUsed.toFixed(1)}% used
+              </Text>
+              <View
+                accessibilityRole="progressbar"
+                accessibilityLabel="Polar storage used"
+                accessibilityValue={{
+                  min: 0,
+                  max: 100,
+                  now: Math.round(percentUsed),
+                }}
+                style={styles.diskTrack}
+              >
+                <View style={[styles.diskFill, { width: `${percentUsed}%` }]} />
+              </View>
+              <Text style={styles.reading}>
+                {usedSpace.toLocaleString()} used ·{' '}
+                {diskSpace.freeSpace.toLocaleString()} free ·{' '}
+                {diskSpace.totalSpace.toLocaleString()} total (bytes)
+              </Text>
+            </View>
+          )}
+          <ActionButton
+            title={readingDiskSpace ? 'Reading Disk Space…' : 'Get Disk Space'}
+            disabled={readingDiskSpace}
+            onPress={() => void readDiskSpace()}
+          />
+        </>
       )}
       <OfflineRecordingControls
         deviceId={deviceId}
@@ -222,6 +277,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  diskUsage: { width: '70%', gap: 6, marginTop: 16 },
+  diskTrack: {
+    height: 8,
+    backgroundColor: '#DDD',
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  diskFill: { height: '100%', backgroundColor: '#1565C0' },
   stream: { width: '100%', alignItems: 'center' },
   reading: { color: '#000', textAlign: 'center', marginTop: 4 },
 });
