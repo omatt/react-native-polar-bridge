@@ -1,7 +1,27 @@
+import { Platform, StatusBar, StyleSheet } from 'react-native';
+import {
+  initialWindowMetrics,
+  SafeAreaProvider,
+  SafeAreaView,
+} from 'react-native-safe-area-context';
 import { ConnectedDeviceScreen } from './components/ConnectedDeviceScreen';
 import { ScanScreen } from './components/ScanScreen';
 import { usePolarDevice } from './hooks/usePolarDevice';
 export default function App() {
+  return (
+    <SafeAreaProvider
+      initialMetrics={initialWindowMetrics}
+      style={styles.screen}
+    >
+      <SafeAreaView style={styles.screen}>
+        {Platform.OS === 'ios' && <StatusBar barStyle="dark-content" />}
+        <DeviceScreen />
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+
+function DeviceScreen() {
   const device = usePolarDevice();
 
   if (device.connectedDeviceId) {
@@ -27,3 +47,7 @@ export default function App() {
     />
   );
 }
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: "#FFF" },
+});

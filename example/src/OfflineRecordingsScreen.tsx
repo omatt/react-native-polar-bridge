@@ -7,11 +7,11 @@ import {
   FlatList,
   NativeModules,
   Platform,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import type { ViewToken } from 'react-native';
 import RNFS from 'react-native-fs';
 import {
   deleteOfflineRecording,
@@ -26,6 +26,9 @@ import {
 } from './utils/offlineRecordingDownloads';
 import { confirmRecordingDeletion } from './utils/confirmRecordingDeletion';
 import type { OfflineRecording } from '../../src/PolarDataModel';
+
+import { RecordingViewportGraph } from './components/RecordingViewportGraph';
+import { RecordingSampleReader, type RecordingSample } from './utils/recordingSamples';
 
 const PAGE_BYTES = 4096;
 
@@ -299,7 +302,7 @@ function OfflineRecordingsScreen({
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <View style={styles.screen}>
       <View style={styles.toolbar}>
         <Button title="Back" onPress={goBack} disabled={busy} />
         <Text accessibilityRole="header" style={styles.heading}>
@@ -402,7 +405,7 @@ function OfflineRecordingsScreen({
           );
         }}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -485,22 +488,37 @@ function RecordingViewer({
   onDeleteFromPolar?: () => void;
   busy: boolean;
 }) {
-  const [pages, setPages] = useState<string[]>([]);
+  const reader = useRef(new RecordingSampleReader()).current;
+  const [samples, setSamples] = useState<RecordingSample[]>([]);
+  const [visible, setVisible] = useState<RecordingSample[]>([]);
+  const [nextPage, setNextPage] = useState(0);
   const [requestedPages, setRequestedPages] = useState(1);
   const [error, setError] = useState<string>();
+  const [invalidRecording, setInvalidRecording] = useState(false);
   const pageCount = Math.ceil(download.size / PAGE_BYTES);
-  const nextPage = pages.length;
-  const loading =
-    error === undefined && nextPage < requestedPages && nextPage < pageCount;
+  const hasMore = !reader.finished && nextPage < pageCount;
+  const loading = error === undefined && hasMore && nextPage < requestedPages;
 
   useEffect(() => {
-    if (!loading) {
-      return;
-    }
+    if (!loading) return;
     let active = true;
     readRecordingPage(download, nextPage)
       .then((text) => {
-        if (active) setPages((current) => [...current, text]);
+        if (!active) return;
+        try {
+          const batch = reader.push(text);
+          setSamples((current) => [...current, ...batch]);
+          setNextPage(nextPage + 1);
+          if (!reader.finished && nextPage + 1 === pageCount) {
+            throw new Error('The recording has no complete samples array.');
+          }
+          if (batch.length === 0 && !reader.finished) {
+            setRequestedPages((current) => Math.max(current, nextPage + 2));
+          }
+        } catch (cause) {
+          setInvalidRecording(true);
+          setError(errorMessage(cause));
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(errorMessage(cause));
@@ -508,16 +526,22 @@ function RecordingViewer({
     return () => {
       active = false;
     };
-  }, [download, loading, nextPage]);
+  }, [download, loading, nextPage, pageCount, reader]);
 
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 1 }).current;
+  const onViewableItemsChanged = useRef(
+    ({ viewableItems }: { viewableItems: ViewToken<RecordingSample>[] }) => {
+      setVisible(viewableItems.map(({ item }) => item));
+    }
+  ).current;
   const loadMore = () => {
-    if (error === undefined && nextPage < pageCount) {
-      setRequestedPages(nextPage + 1);
+    if (error === undefined && hasMore) {
+      setRequestedPages((current) => Math.max(current, nextPage + 1));
     }
   };
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <View style={styles.screen}>
       <View style={styles.toolbar}>
         <Button title="Back" onPress={onClose} />
         <Text accessibilityRole="header" style={styles.heading}>
@@ -534,19 +558,29 @@ function RecordingViewer({
           disabled={busy}
         />
       )}
+      <RecordingViewportGraph samples={visible} />
       <FlatList
-        data={pages}
+        data={samples}
+        viewabilityConfig={viewabilityConfig}
+        onViewableItemsChanged={onViewableItemsChanged}
+        ListHeaderComponent={
+          reader.header ? (
+            <Text selectable style={styles.json}>
+              {reader.header}
+            </Text>
+          ) : null
+        }
         keyExtractor={(_, index) => String(index)}
         contentContainerStyle={styles.recordingContent}
         onEndReached={loadMore}
         onEndReachedThreshold={0.5}
         renderItem={({ item }) => (
           <Text selectable style={styles.json}>
-            {item}
+            {JSON.stringify(item)}
           </Text>
         )}
         ListEmptyComponent={
-          pageCount === 0 ? (
+          !hasMore && error === undefined ? (
             <Text style={styles.text}>This recording is empty.</Text>
           ) : null
         }
@@ -554,14 +588,16 @@ function RecordingViewer({
           error !== undefined ? (
             <View>
               <Text style={styles.text}>Could not read recording. {error}</Text>
-              <Button title="Retry" onPress={() => setError(undefined)} />
+              {!invalidRecording && (
+                <Button title="Retry" onPress={() => setError(undefined)} />
+              )}
             </View>
           ) : loading ? (
             <ActivityIndicator accessibilityLabel="Loading recording" />
           ) : null
         }
       />
-    </SafeAreaView>
+    </View>
   );
 }
 

@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import {
   deleteAllOfflineRecordings,
   getOfflineRecordingStatus,
@@ -227,27 +228,29 @@ export function OfflineRecordingControls({
             transparent
             onRequestClose={() => setShowTriggerPicker(false)}
           >
-            <View style={styles.backdrop}>
-              <View style={styles.panel} accessibilityViewIsModal>
-                <Text accessibilityRole="header" style={styles.heading}>
-                  Polar Recording Trigger
-                </Text>
-                {triggerModes.map(({ label, mode }) => (
+            <SafeAreaProvider>
+              <SafeAreaView style={styles.backdrop}>
+                <View style={styles.panel} accessibilityViewIsModal>
+                  <Text accessibilityRole="header" style={styles.heading}>
+                    Polar Recording Trigger
+                  </Text>
+                  {triggerModes.map(({ label, mode }) => (
+                    <Button
+                      key={mode}
+                      title={label}
+                      onPress={() => {
+                        setShowTriggerPicker(false);
+                        setPolarRecordingTrigger(deviceId, mode, features);
+                      }}
+                    />
+                  ))}
                   <Button
-                    key={mode}
-                    title={label}
-                    onPress={() => {
-                      setShowTriggerPicker(false);
-                      setPolarRecordingTrigger(deviceId, mode, features);
-                    }}
+                    title="Cancel"
+                    onPress={() => setShowTriggerPicker(false)}
                   />
-                ))}
-                <Button
-                  title="Cancel"
-                  onPress={() => setShowTriggerPicker(false)}
-                />
-              </View>
-            </View>
+                </View>
+              </SafeAreaView>
+            </SafeAreaProvider>
           </Modal>
         </>
       )}
