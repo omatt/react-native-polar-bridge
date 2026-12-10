@@ -12,7 +12,6 @@ import {
 } from 'react-native-polar-bridge';
 import { useSensorStreams } from '../hooks/useSensorStreams';
 import OfflineRecordingsScreen from '../OfflineRecordingsScreen';
-import { formatDateYYYYMMDDHHMMSS } from '../services/utils';
 import type { DeviceCapabilities } from '../utils/deviceCapabilities';
 import { ActionButton, ExampleScreen } from './ExampleScreen';
 import { OfflineRecordingControls } from './OfflineRecordingControls';
@@ -71,6 +70,24 @@ export function ConnectedDeviceScreen({
     void result
       .then((value) => console.log(label, value))
       .catch((error) => Alert.alert(label, (error as Error).message));
+  };
+
+  const showDeviceTime = async () => {
+    try {
+      const { timeMs } = await getDeviceTime(deviceId);
+      const phoneMs = Date.now();
+      const polarMs = Math.round(timeMs);
+      Alert.alert(
+        'Device Time',
+        [
+          `Phone (UTC+0): ${new Date(phoneMs).toISOString()}`,
+          `Polar (UTC+0): ${new Date(polarMs).toISOString()}`,
+          `Difference (phone − Polar): ${phoneMs - polarMs} ms`,
+        ].join('\n\n')
+      );
+    } catch (error) {
+      Alert.alert('Could not read Polar device time', (error as Error).message);
+    }
   };
 
   if (showRecordings) {
@@ -158,20 +175,7 @@ export function ConnectedDeviceScreen({
           />
           <ActionButton
             title="Get Device Time"
-            onPress={() =>
-              log(
-                'Polar device time',
-                getDeviceTime(deviceId).then((time) => {
-                  const now = Date.now();
-                  return {
-                    ...time,
-                    formattedTime: formatDateYYYYMMDDHHMMSS(time.timeMs),
-                    phoneTime: formatDateYYYYMMDDHHMMSS(now),
-                    differenceMs: now - time.timeMs,
-                  };
-                })
-              )
-            }
+            onPress={() => void showDeviceTime()}
           />
         </>
       )}
