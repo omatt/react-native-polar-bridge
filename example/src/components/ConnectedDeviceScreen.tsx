@@ -1,0 +1,190 @@
+import { useCallback, useState } from 'react';
+import { Alert, StyleSheet, Switch, Text, View } from 'react-native';
+import {
+  disableSdkMode,
+  doFactoryReset,
+  enableSdkMode,
+  getBatteryLevel,
+  getChargerState,
+  getDeviceTime,
+  getDiskSpace,
+  setDeviceTime,
+} from 'react-native-polar-bridge';
+import { useSensorStreams } from '../hooks/useSensorStreams';
+import OfflineRecordingsScreen from '../OfflineRecordingsScreen';
+import { formatDateYYYYMMDDHHMMSS } from '../services/utils';
+import type { DeviceCapabilities } from '../utils/deviceCapabilities';
+import { ActionButton, ExampleScreen } from './ExampleScreen';
+import { OfflineRecordingControls } from './OfflineRecordingControls';
+
+type Props = {
+  deviceId: string;
+  capabilities?: DeviceCapabilities;
+  streamingTypes?: { hr: string[]; online: string[] };
+  onDisconnect: () => void;
+};
+
+export function ConnectedDeviceScreen({
+  deviceId,
+  capabilities,
+  streamingTypes,
+  onDisconnect,
+}: Props) {
+  const [showRecordings, setShowRecordings] = useState(false);
+  const closeRecordings = useCallback(() => setShowRecordings(false), []);
+  const streams = useSensorStreams(deviceId);
+  const availableStreams = [
+    (streamingTypes?.hr.includes('HR') ||
+      streamingTypes?.online.includes('HR')) &&
+      streams.hr,
+    streamingTypes?.online.includes('ACC') && streams.acc,
+    streamingTypes?.online.includes('GYRO') && streams.gyr,
+    streamingTypes?.online.includes('PPG') && streams.ppg,
+  ].filter((stream) => stream !== undefined && stream !== false);
+
+  const stopStreams = () => {
+    [streams.hr, streams.acc, streams.gyr, streams.ppg].forEach((stream) =>
+      stream.stop()
+    );
+  };
+
+  const log = <Result,>(label: string, result: Promise<Result>) => {
+    void result
+      .then((value) => console.log(label, value))
+      .catch((error) => Alert.alert(label, (error as Error).message));
+  };
+
+  if (showRecordings) {
+    return (
+      <OfflineRecordingsScreen deviceId={deviceId} onClose={closeRecordings} />
+    );
+  }
+
+  return (
+    <ExampleScreen>
+      <Text style={styles.label}>Connected: {deviceId}</Text>
+      <ActionButton
+        title="Disconnect"
+        onPress={() => {
+          stopStreams();
+          onDisconnect();
+        }}
+      />
+      {capabilities?.sdkMode != null && (
+        <ActionButton
+          title={capabilities.sdkMode ? 'Disable SDK Mode' : 'Enable SDK Mode'}
+          onPress={() => {
+            stopStreams();
+            const command = capabilities.sdkMode
+              ? disableSdkMode
+              : enableSdkMode;
+            command(deviceId);
+          }}
+        />
+      )}
+      {availableStreams.length > 0 && (
+        <View style={styles.switchRow}>
+          <Switch
+            trackColor={{ false: '#767577', true: '#81b0ff' }}
+            thumbColor={streams.logCSV ? '#f5dd4b' : '#f4f3f4'}
+            ios_backgroundColor="#3e3e3e"
+            onValueChange={streams.setLogCSV}
+            value={streams.logCSV}
+          />
+          <Text style={styles.label}>Store Stream into CSV</Text>
+        </View>
+      )}
+      {availableStreams.map((stream) => (
+        <View key={stream.code} style={styles.stream}>
+          <ActionButton
+            title={`${stream.isRunning ? 'Stop' : 'Start'} Streaming ${stream.code} Data`}
+            onPress={stream.toggle}
+          />
+          <Text style={styles.reading}>
+            {stream.label}: {stream.reading}
+          </Text>
+        </View>
+      ))}
+      {capabilities?.battery && (
+        <ActionButton
+          title="Get Battery Level"
+          onPress={() => log('Polar battery level', getBatteryLevel(deviceId))}
+        />
+      )}
+      {capabilities?.charger && (
+        <ActionButton
+          title="Get Battery State"
+          onPress={() => log('Polar charger state', getChargerState(deviceId))}
+        />
+      )}
+      {capabilities?.clock && (
+        <>
+          <ActionButton
+            title="Set Device Time"
+            onPress={() => setDeviceTime(deviceId)}
+          />
+          <ActionButton
+            title="Get Device Time"
+            onPress={() =>
+              log(
+                'Polar device time',
+                getDeviceTime(deviceId).then((time) => {
+                  const now = Date.now();
+                  return {
+                    ...time,
+                    formattedTime: formatDateYYYYMMDDHHMMSS(time.timeMs),
+                    phoneTime: formatDateYYYYMMDDHHMMSS(now),
+                    differenceMs: now - time.timeMs,
+                  };
+                })
+              )
+            }
+          />
+        </>
+      )}
+      {capabilities?.deviceControl && (
+        <ActionButton
+          title="Get Disk Space"
+          onPress={() => log('Polar disk space', getDiskSpace(deviceId))}
+        />
+      )}
+      <OfflineRecordingControls
+        deviceId={deviceId}
+        capabilities={capabilities}
+        onBrowse={() => setShowRecordings(true)}
+      />
+      {capabilities?.deviceControl && (
+        <ActionButton
+          title="Factory Reset"
+          onPress={() =>
+            Alert.alert(
+              'Warning',
+              'Are you sure you want to perform a factory reset on the Polar device?',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Yes',
+                  style: 'destructive',
+                  onPress: () => doFactoryReset(deviceId),
+                },
+              ],
+              { cancelable: false }
+            )
+          }
+        />
+      )}
+    </ExampleScreen>
+  );
+}
+
+const styles = StyleSheet.create({
+  label: { fontSize: 16, color: '#000' },
+  switchRow: {
+    marginTop: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  stream: { width: '100%', alignItems: 'center' },
+  reading: { color: '#000', textAlign: 'center', marginTop: 4 },
+});

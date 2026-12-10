@@ -1,6 +1,5 @@
 import {
   getAvailableOfflineRecordingDataTypes,
-  getAvailableOnlineStreamDataTypes,
   getChargerState,
   isFeatureReady,
   isSdkModeEnabled,
@@ -11,7 +10,6 @@ jest.mock(
   'react-native-polar-bridge',
   () => ({
     getAvailableOfflineRecordingDataTypes: jest.fn(),
-    getAvailableOnlineStreamDataTypes: jest.fn(),
     getChargerState: jest.fn(),
     isFeatureReady: jest.fn(),
     isSdkModeEnabled: jest.fn(),
@@ -33,35 +31,25 @@ beforeEach(() => {
   jest.resetAllMocks();
 });
 
-it('keeps HR visible on an HR-only device and skips unsupported service calls', async () => {
+it('skips unsupported non-streaming services on an HR-only device', async () => {
   readiness.mockImplementation(async (_, feature) => feature === 'FEATURE_HR');
   await expect(getDeviceCapabilities('H10')).resolves.toMatchObject({
-    hr: true,
-    gyroscope: false,
-    ppg: false,
     offlineRecording: false,
     offlineRecordingFeatures: [],
     sdkMode: null,
   });
-  expect(getAvailableOnlineStreamDataTypes).not.toHaveBeenCalled();
   expect(getAvailableOfflineRecordingDataTypes).not.toHaveBeenCalled();
   expect(getChargerState).not.toHaveBeenCalled();
 });
 
-it('uses separate supported types for streaming and offline recording', async () => {
+it('maps supported offline recording types to bridge identifiers', async () => {
   readiness.mockResolvedValue(true);
-  jest
-    .mocked(getAvailableOnlineStreamDataTypes)
-    .mockResolvedValue(['ACC', 'GYRO']);
   jest
     .mocked(getAvailableOfflineRecordingDataTypes)
     .mockResolvedValue(['ACC', 'PPI']);
   jest.mocked(isSdkModeEnabled).mockResolvedValue(false);
   jest.mocked(getChargerState).mockResolvedValue({ chargerState: 'unknown' });
   await expect(getDeviceCapabilities('sensor')).resolves.toMatchObject({
-    accelerometer: true,
-    gyroscope: true,
-    ppg: false,
     charger: false,
     offlineRecording: true,
     offlineRecordingFeatures: ['OfflineACC', 'OfflinePPI'],
@@ -71,16 +59,11 @@ it('uses separate supported types for streaming and offline recording', async ()
 
 it('hides unsupported SDK mode and preserves other capabilities when a probe fails', async () => {
   readiness.mockResolvedValue(true);
-  jest
-    .mocked(getAvailableOnlineStreamDataTypes)
-    .mockRejectedValue(new Error('Unavailable'));
   jest.mocked(getAvailableOfflineRecordingDataTypes).mockResolvedValue([]);
   jest.mocked(isSdkModeEnabled).mockRejectedValue(new Error('Unsupported'));
   jest.mocked(getChargerState).mockResolvedValue({ chargerState: 'CHARGING' });
   await expect(getDeviceCapabilities('sensor')).resolves.toMatchObject({
-    hr: true,
     charger: true,
-    accelerometer: false,
     offlineRecording: false,
     sdkMode: null,
   });

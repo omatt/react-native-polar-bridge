@@ -1,6 +1,5 @@
 import {
   getAvailableOfflineRecordingDataTypes,
-  getAvailableOnlineStreamDataTypes,
   getChargerState,
   isFeatureReady,
   isSdkModeEnabled,
@@ -19,10 +18,8 @@ const offlineTypes = [
 export async function getDeviceCapabilities(deviceId: string) {
   const ready = (name: string) =>
     isFeatureReady(deviceId, name).catch(() => false);
-  const [hr, online, offline, battery, clock, deviceControl, sdkModeReady] =
+  const [offline, battery, clock, deviceControl, sdkModeReady] =
     await Promise.all([
-      ready('FEATURE_HR'),
-      ready('FEATURE_POLAR_ONLINE_STREAMING'),
       ready('FEATURE_POLAR_OFFLINE_RECORDING'),
       ready('FEATURE_BATTERY_INFO'),
       ready('FEATURE_POLAR_DEVICE_TIME_SETUP'),
@@ -31,10 +28,7 @@ export async function getDeviceCapabilities(deviceId: string) {
     ]);
 
   const noTypes: string[] = [];
-  const [onlineTypes, recordingTypes, sdkMode, charger] = await Promise.all([
-    online
-      ? getAvailableOnlineStreamDataTypes(deviceId).catch(() => noTypes)
-      : noTypes,
+  const [recordingTypes, sdkMode, charger] = await Promise.all([
     offline
       ? getAvailableOfflineRecordingDataTypes(deviceId).catch(() => noTypes)
       : noTypes,
@@ -47,10 +41,6 @@ export async function getDeviceCapabilities(deviceId: string) {
   ]);
 
   return {
-    hr: hr || onlineTypes.includes('HR'),
-    accelerometer: onlineTypes.includes('ACC'),
-    gyroscope: onlineTypes.includes('GYRO'),
-    ppg: onlineTypes.includes('PPG'),
     battery,
     charger,
     clock,
