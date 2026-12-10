@@ -1013,7 +1013,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        sdkRequest(deviceId, resolve, reject) { api, id in
+        sdkRequest(deviceId, resolve, reject, serialized: false) { api, id in
             try await api.getAvailableOnlineStreamDataTypes(id).map(Self.dataTypeName).sorted()
         }
     }
@@ -1033,7 +1033,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        sdkRequest(deviceId, resolve, reject) { api, id in
+        sdkRequest(deviceId, resolve, reject, serialized: false) { api, id in
             try await api.getAvailableHRServiceDataTypes(identifier: id).map(Self.dataTypeName).sorted()
         }
     }
@@ -1814,7 +1814,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
 
                     let device: [String: Any] = [
                         "deviceId": polarDeviceInfo.deviceId,
-                        "address": polarDeviceInfo.address,
+                        "address": polarDeviceInfo.address.uuidString,
                         "rssi": polarDeviceInfo.rssi,
                         "name": polarDeviceInfo.name,
                         "isConnectable": polarDeviceInfo.connectable

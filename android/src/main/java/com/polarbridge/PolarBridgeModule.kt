@@ -844,7 +844,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     }
 
   override fun getAvailableOnlineStreamDataTypes(deviceId: String, promise: Promise) =
-    sdkRequest(promise) {
+    sdkRequest(promise, serialized = false) {
       Arguments.fromList(api.getAvailableOnlineStreamDataTypes(deviceId).map { it.name }.sorted())
     }
 
@@ -854,7 +854,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     }
 
   override fun getAvailableHRServiceDataTypes(deviceId: String, promise: Promise) =
-    sdkRequest(promise) {
+    sdkRequest(promise, serialized = false) {
       Arguments.fromList(api.getAvailableHRServiceDataTypes(deviceId).map { it.name }.sorted())
     }
 
