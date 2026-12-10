@@ -10,6 +10,7 @@ import com.polar.sdk.api.model.PolarOfflineRecordingResult.Progress
 import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -21,6 +22,21 @@ import org.junit.rules.TemporaryFolder
 
 class PolarOfflineDownloadTest {
   @get:Rule val folder = TemporaryFolder()
+
+  @Test
+  fun cancelledSaveRemovesTemporaryFileAndPreservesPreviousCopy() {
+    val directory = folder.newFolder()
+    val destination = File(directory, "recording.json").apply { writeText("previous copy") }
+
+    assertThrows(CancellationException::class.java) {
+      writeOfflineFile(destination, beforeCommit = { throw CancellationException() }) {
+        it.write("unfinished replacement")
+      }
+    }
+
+    assertEquals("previous copy", destination.readText())
+    assertEquals(listOf(destination.name), directory.list()?.toList())
+  }
 
   @Test
   fun reportsIncreasingDownloadProgressAndReturnsRecording() = runTest {

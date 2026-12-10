@@ -58,6 +58,8 @@ RCT_EXTERN_METHOD(downloadOfflineRecording:(NSString *)deviceId
                  destinationPath:(nullable NSString *)destinationPath
                  resolver:(RCTPromiseResolveBlock)resolve
                  rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(cancelOfflineRecordingDownload:(NSString *)deviceId
+                 recordingPath:(NSString *)recordingPath)
 RCT_EXTERN_METHOD(downloadAllOfflineRecordings:(NSString *)deviceId
                  destinationPath:(nullable NSString *)destinationPath
                  resolver:(RCTPromiseResolveBlock)resolve

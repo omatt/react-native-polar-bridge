@@ -37,13 +37,21 @@ extension PolarBridge {
 
     static func saveOfflineRecording(_ entry: PolarOfflineRecordingEntry, _ recording: PolarOfflineRecordingData,
                                      to destination: URL) async throws {
-        try await Task.detached(priority: .utility) {
+        try Task.checkCancellation()
+        let writer = Task.detached(priority: .utility) {
             do {
                 try OfflineRecordingFile.write(entry, recording, to: destination)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 throw OfflineTransferError.file(destination.path, error)
             }
-        }.value
+        }
+        try await withTaskCancellationHandler {
+            try await writer.value
+        } onCancel: {
+            writer.cancel()
+        }
     }
 }
 
@@ -69,6 +77,7 @@ private struct OfflineRecordingFile {
         try writer.flush()
         try file.close()
 
+        try Task.checkCancellation()
         // Rename in the destination directory so readers see only complete JSON files.
         try temporary.withUnsafeFileSystemRepresentation { source in
             try destination.withUnsafeFileSystemRepresentation { target in
@@ -157,6 +166,7 @@ private struct OfflineRecordingFile {
     }
 
     private mutating func flush() throws {
+        try Task.checkCancellation()
         try file.write(contentsOf: buffer)
         buffer.removeAll(keepingCapacity: true)
     }

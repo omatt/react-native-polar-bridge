@@ -82,7 +82,11 @@ internal fun offlineRecordingDestination(filesDir: File, path: String?): File {
   }
 }
 
-internal fun writeOfflineFile(destination: File, write: (Writer) -> Unit) {
+internal fun writeOfflineFile(
+  destination: File,
+  beforeCommit: () -> Unit = {},
+  write: (Writer) -> Unit
+) {
   val parent = destination.parentFile ?: throw IOException("Destination must have a parent directory")
   if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
     throw IOException("Could not create download directory: $parent")
@@ -90,6 +94,7 @@ internal fun writeOfflineFile(destination: File, write: (Writer) -> Unit) {
   val temp = File.createTempFile(".polar-", ".part", parent)
   try {
     temp.bufferedWriter().use(write)
+    beforeCommit()
     Files.move(temp.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
   } finally {
     Files.deleteIfExists(temp.toPath())

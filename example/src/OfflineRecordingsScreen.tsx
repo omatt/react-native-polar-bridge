@@ -15,14 +15,18 @@ import {
 import RNFS from 'react-native-fs';
 import {
   deleteOfflineRecording,
-  downloadOfflineRecording,
   emittedEventId,
   fetchOfflineRecordings,
   polarEmitter,
 } from 'react-native-polar-bridge';
+import {
+  decodeFileName,
+  DOWNLOAD_DIRECTORY,
+  downloadRecordingToPhone,
+} from './utils/offlineRecordingDownloads';
+import { confirmRecordingDeletion } from './utils/confirmRecordingDeletion';
 import type { OfflineRecording } from '../../src/PolarDataModel';
 
-const DOWNLOAD_DIRECTORY = `${RNFS.DocumentDirectoryPath}/polar-example-recordings`;
 const PAGE_BYTES = 4096;
 
 type Download = {
@@ -48,19 +52,6 @@ type RecordingRow = {
 
 function recordingKey(deviceId: string, recordingPath: string) {
   return JSON.stringify([deviceId, recordingPath]);
-}
-
-// RNFS on Android interprets percent escapes in file URIs.
-function encodeFileName(value: string) {
-  return encodeURIComponent(value).replace(/~/g, '%7E').replace(/%/g, '~');
-}
-
-function decodeFileName(value: string) {
-  return decodeURIComponent(value.replace(/~/g, '%'));
-}
-
-function downloadPath(deviceId: string, recordingPath: string) {
-  return `${DOWNLOAD_DIRECTORY}/device-${encodeFileName(deviceId)}/${encodeFileName(recordingPath)}.json`;
 }
 
 async function listDownloads(): Promise<Download[]> {
@@ -187,10 +178,9 @@ function OfflineRecordingsScreen({
         }
       );
       try {
-        const filePath = await downloadOfflineRecording(
-          row.deviceId,
-          row.recordingPath,
-          downloadPath(row.deviceId, row.recordingPath)
+        const filePath = await downloadRecordingToPhone(
+          deviceId,
+          recordingPath
         );
         const file = await RNFS.stat(filePath);
         setDownloads((current) => [
@@ -217,31 +207,59 @@ function OfflineRecordingsScreen({
       source === 'phone'
         ? 'Remove the downloaded copy from this phone?'
         : 'Permanently remove this recording from the Polar device?';
-    Alert.alert(`${action}?`, `${message}\n\n${row.recordingPath}`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: action,
-        style: 'destructive',
-        onPress: () => {
-          void runOperation('Could not delete recording', async () => {
-            if (source === 'phone' && download) {
+    confirmRecordingDeletion(
+      action,
+      `${message}\n\n${row.recordingPath}`,
+      () => {
+        void runOperation('Could not delete recording', async () => {
+          if (source === 'phone' && download) {
+            if (await RNFS.exists(download.filePath)) {
+              await RNFS.unlink(download.filePath);
+            }
+            setDownloads((current) =>
+              current.filter((entry) => entry.filePath !== download.filePath)
+            );
+          } else if (source === 'Polar') {
+            await deleteOfflineRecording(row.deviceId, row.recordingPath);
+            setPolarRecordings((current) =>
+              current.filter((entry) => entry.path !== row.recordingPath)
+            );
+          }
+        });
+      }
+    );
+  };
+
+  const deleteDeviceDownloads = (downloadedDeviceId: string) => {
+    const deviceDownloads = downloads.filter(
+      (entry) => entry.deviceId === downloadedDeviceId
+    );
+    confirmRecordingDeletion(
+      'Delete all from phone',
+      `Remove ${deviceDownloads.length} downloaded recording(s) for ${downloadedDeviceId} from this phone? Recordings on the Polar device will be kept.`,
+      () => {
+        void runOperation('Could not delete all phone recordings', async () => {
+          const failed: string[] = [];
+          for (const download of deviceDownloads) {
+            try {
               if (await RNFS.exists(download.filePath)) {
                 await RNFS.unlink(download.filePath);
               }
               setDownloads((current) =>
                 current.filter((entry) => entry.filePath !== download.filePath)
               );
-            } else if (source === 'Polar') {
-              await deleteOfflineRecording(row.deviceId, row.recordingPath);
-              setPolarRecordings((current) =>
-                current.filter((entry) => entry.path !== row.recordingPath)
-              );
+            } catch (error) {
+              failed.push(`${download.recordingPath}: ${errorMessage(error)}`);
             }
-          });
-        },
-      },
-    ]);
+          }
+          if (failed.length > 0) throw new Error(failed.join('\n'));
+        });
+      }
+    );
   };
+  const downloadedDeviceIds = [
+    ...new Set(downloads.map((entry) => entry.deviceId)),
+  ];
 
   const rows = new Map<string, RecordingRow>();
   if (deviceId) {
@@ -300,6 +318,14 @@ function OfflineRecordingsScreen({
                 Connect a Polar device to browse its recordings.
               </Text>
             )}
+            {downloadedDeviceIds.map((id) => (
+              <Button
+                key={id}
+                title={`Delete all from phone (${id})`}
+                disabled={busy}
+                onPress={() => deleteDeviceDownloads(id)}
+              />
+            ))}
             {listErrors.map((error) => (
               <Text key={error} style={styles.text}>
                 {error}

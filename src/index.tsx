@@ -102,6 +102,13 @@ export function downloadOfflineRecording(
   );
 }
 
+export function cancelOfflineRecordingDownload(
+  deviceId: string,
+  recordingPath: string
+) {
+  PolarBridge.cancelOfflineRecordingDownload(deviceId, recordingPath);
+}
+
 export function downloadAllOfflineRecordings(
   deviceId: string,
   destinationPath?: string | null

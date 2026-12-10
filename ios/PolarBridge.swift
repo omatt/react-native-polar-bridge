@@ -18,7 +18,13 @@ class PolarBridge: RCTEventEmitter, ObservableObject
     private var pendingResolver: RCTPromiseResolveBlock?
     private var pendingRejecter: RCTPromiseRejectBlock?
 
+    private struct DownloadKey: Hashable {
+        let deviceId: String
+        let recordingPath: String
+    }
+
     private var offlineOperation: Task<Void, Never>?
+    @MainActor private var activeDownloads: [DownloadKey: Task<Void, Never>] = [:]
     @MainActor private var sensorStreams: [String: Task<Void, Never>] = [:]
     private var scanTask: Task<Void, Never>?
     private let runtime: PolarStreamRuntime
@@ -389,7 +395,8 @@ class PolarBridge: RCTEventEmitter, ObservableObject
     func downloadOfflineRecording(_ deviceId: String, recordingPath: String, destinationPath: String?,
                                   resolver resolve: @escaping RCTPromiseResolveBlock,
                                   rejecter reject: @escaping RCTPromiseRejectBlock) {
-        offlineTransfer("DOWNLOAD_RECORDING_ERROR", resolve: resolve, reject: reject) { api in
+        let key = DownloadKey(deviceId: deviceId, recordingPath: recordingPath)
+        offlineTransfer("DOWNLOAD_RECORDING_ERROR", resolve: resolve, reject: reject, downloadKey: key) { api in
             guard !recordingPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OfflineTransferError.invalidArgument("A recording path is required")
             }
@@ -424,6 +431,14 @@ class PolarBridge: RCTEventEmitter, ObservableObject
             emitProgress("saving")
             try await Self.saveOfflineRecording(entry, recording, to: destination)
             return destination.path
+        }
+    }
+
+    @objc(cancelOfflineRecordingDownload:recordingPath:)
+    func cancelOfflineRecordingDownload(_ deviceId: String, recordingPath: String) {
+        DispatchQueue.main.async {
+            let key = DownloadKey(deviceId: deviceId, recordingPath: recordingPath)
+            self.activeDownloads[key]?.cancel()
         }
     }
 
@@ -494,23 +509,38 @@ class PolarBridge: RCTEventEmitter, ObservableObject
         }
     }
 
-    private func enqueueOfflineOperation(_ operation: @escaping @MainActor (PolarBleApi) async -> Void) {
+    private func enqueueOfflineOperation(
+        downloadKey: DownloadKey? = nil,
+        onDuplicate: (() -> Void)? = nil,
+        _ operation: @escaping @MainActor (PolarBleApi) async -> Void
+    ) {
         // Queue bridge calls in invocation order. SDK 8.5 rejects overlapping file operations.
         DispatchQueue.main.async {
+            if let downloadKey, self.activeDownloads[downloadKey] != nil {
+                onDuplicate?()
+                return
+            }
             let previous = self.offlineOperation
-            self.offlineOperation = Task { @MainActor in
+            let task = Task { @MainActor in
                 await previous?.value
                 await operation(self.runtime.api)
+                if let downloadKey { self.activeDownloads.removeValue(forKey: downloadKey) }
             }
+            self.offlineOperation = task
+            if let downloadKey { self.activeDownloads[downloadKey] = task }
         }
     }
 
     private func offlineTransfer(
         _ fallbackCode: String, resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock,
+        downloadKey: DownloadKey? = nil,
         operation: @escaping @MainActor (PolarBleApi) async throws -> Any
     ) {
-        enqueueOfflineOperation { api in
+        enqueueOfflineOperation(downloadKey: downloadKey, onDuplicate: {
+            reject("DOWNLOAD_IN_PROGRESS", "This recording is already downloading", nil)
+        }) { api in
             do {
+                try Task.checkCancellation()
                 resolve(try await operation(api))
             } catch {
                 let batch = error as? OfflineBatchFailure
@@ -518,6 +548,9 @@ class PolarBridge: RCTEventEmitter, ObservableObject
                 let code: String
                 let message: String
                 switch cause {
+                case _ where Task.isCancelled || cause is CancellationError:
+                    code = "DOWNLOAD_CANCELLED"
+                    message = "Offline recording download cancelled"
                 case _ where Self.isOfflineDisconnect(cause):
                     code = "DEVICE_DISCONNECTED"
                     message = "Polar device disconnected. Reconnect and retry the offline recording operation."
@@ -1714,6 +1747,7 @@ class PolarBridge: RCTEventEmitter, ObservableObject
 
     override func invalidate() {
         Task { @MainActor in
+            for download in activeDownloads.values { download.cancel() }
             for stream in sensorStreams.values { stream.cancel() }
             sensorStreams.removeAll()
         }

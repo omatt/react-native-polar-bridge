@@ -1,8 +1,15 @@
-import { useState } from 'react';
-import { Alert, Button, Modal, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Button,
+  Modal,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import {
   deleteAllOfflineRecordings,
-  downloadAllOfflineRecordings,
   getOfflineRecordingStatus,
   OfflineRecordingTriggerMode,
   setPolarRecordingTrigger,
@@ -10,6 +17,12 @@ import {
   stopOfflineRecording,
 } from 'react-native-polar-bridge';
 import type { DeviceCapabilities } from '../utils/deviceCapabilities';
+import { confirmRecordingDeletion } from '../utils/confirmRecordingDeletion';
+import {
+  BatchDownloadCancelled,
+  downloadAllRecordingsToPhone,
+  type BatchDownloadProgress,
+} from '../utils/offlineRecordingDownloads';
 import { ActionButton } from './ExampleScreen';
 
 const triggerModes = [
@@ -37,6 +50,19 @@ export function OfflineRecordingControls({
 }: Props) {
   const [showTriggerPicker, setShowTriggerPicker] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const batch = useRef<AbortController | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] =
+    useState<BatchDownloadProgress>();
+  useEffect(
+    () => () => {
+      const active = batch.current;
+      batch.current = null;
+      active?.abort();
+    },
+    []
+  );
   const features = capabilities?.offlineRecordingFeatures ?? [];
   const canConfigure = features.length > 0;
   if (!capabilities?.offlineRecording && !canConfigure) return null;
@@ -75,6 +101,56 @@ export function OfflineRecordingControls({
     }
   };
 
+  const confirmDownload = () => {
+    Alert.alert(
+      'Download all offline recordings?',
+      `Save all offline recordings from Polar device ${deviceId} to this phone? Existing phone copies of these recordings will be replaced.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Download',
+          onPress: () => {
+            if (batch.current) return;
+            const controller = new AbortController();
+            batch.current = controller;
+            setDownloadProgress(undefined);
+            setDownloading(true);
+            void downloadAllRecordingsToPhone(
+              deviceId,
+              setDownloadProgress,
+              controller.signal
+            )
+              .then((count) => {
+                if (batch.current === controller) {
+                  Alert.alert(
+                    'Offline recordings',
+                    `Downloaded ${count} recording(s).`
+                  );
+                }
+              })
+              .catch((error: Error) => {
+                if (batch.current === controller) {
+                  Alert.alert(
+                    error instanceof BatchDownloadCancelled
+                      ? 'Download cancelled'
+                      : 'Download interrupted',
+                    error.message
+                  );
+                }
+              })
+              .finally(() => {
+                if (batch.current !== controller) return;
+                batch.current = null;
+                setDownloading(false);
+                setCancelling(false);
+                setDownloadProgress(undefined);
+              });
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <>
       {canConfigure && (
@@ -100,26 +176,44 @@ export function OfflineRecordingControls({
             disabled={checkingStatus}
             onPress={() => void checkStatus()}
           />
-          <ActionButton title="Browse Offline Recordings" onPress={onBrowse} />
           <ActionButton
-            title="Delete All Offline Recordings"
-            onPress={() => deleteAllOfflineRecordings(deviceId)}
+            title="Browse Offline Recordings"
+            disabled={downloading}
+            onPress={onBrowse}
           />
           <ActionButton
-            title="Download All Offline Recordings"
-            onPress={() => {
-              void downloadAllOfflineRecordings(deviceId)
-                .then((paths) =>
-                  Alert.alert(
-                    'Offline recordings',
-                    `Downloaded ${paths.length} recording(s).`
-                  )
-                )
-                .catch((error: Error) =>
-                  Alert.alert('Download interrupted', error.message)
-                );
-            }}
+            title="Delete All Offline Recordings from Polar"
+            disabled={downloading}
+            onPress={() =>
+              confirmRecordingDeletion(
+                'Delete all from Polar',
+                `Permanently remove every offline recording from Polar device ${deviceId}? Downloaded copies on this phone will be kept.`,
+                () => deleteAllOfflineRecordings(deviceId)
+              )
+            }
           />
+          <ActionButton
+            title={
+              downloading
+                ? 'Downloading Offline Recordings…'
+                : 'Download All Offline Recordings'
+            }
+            disabled={downloading}
+            onPress={confirmDownload}
+          />
+          {downloading && (
+            <>
+              <BulkDownloadProgress progress={downloadProgress} />
+              <ActionButton
+                title={cancelling ? 'Cancelling download…' : 'Cancel download'}
+                disabled={cancelling}
+                onPress={() => {
+                  setCancelling(true);
+                  batch.current?.abort();
+                }}
+              />
+            </>
+          )}
         </>
       )}
       {canConfigure && (
@@ -161,7 +255,56 @@ export function OfflineRecordingControls({
   );
 }
 
+function BulkDownloadProgress({
+  progress,
+}: {
+  progress?: BatchDownloadProgress;
+}) {
+  const percent = progress?.current?.percent;
+  const status = !progress
+    ? 'Finding offline recordings…'
+    : `${progress.completed} of ${progress.total} recordings saved`;
+  const current = progress?.current;
+  return (
+    <View
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel={status}
+      accessibilityValue={
+        percent === undefined ? undefined : { min: 0, max: 100, now: percent }
+      }
+      style={styles.bulkProgress}
+    >
+      <Text style={styles.label}>{status}</Text>
+      {current && (
+        <Text style={styles.label}>
+          {current.stage === 'saving'
+            ? 'Saving to phone…'
+            : 'Downloading from Polar…'}
+          {percent === undefined ? '' : ` ${percent}%`}
+        </Text>
+      )}
+      {percent === undefined ? (
+        <ActivityIndicator />
+      ) : (
+        <View style={styles.progressTrack}>
+          <View style={[styles.progressFill, { width: `${percent}%` }]} />
+        </View>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  bulkProgress: { width: '70%', gap: 6, marginTop: 8 },
+  label: { color: '#333', textAlign: 'center' },
+  progressTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#DDD',
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', backgroundColor: '#1565C0' },
   backdrop: {
     flex: 1,
     justifyContent: 'center',

@@ -27,6 +27,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.toList
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -298,13 +306,22 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     )
   }
 
+  private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val activeDownloads = ConcurrentHashMap<Pair<String, String>, Job>()
+
+  override fun cancelOfflineRecordingDownload(deviceId: String, recordingPath: String) {
+    activeDownloads[deviceId to recordingPath]?.cancel()
+  }
+
   override fun downloadOfflineRecording(
     deviceId: String,
     recordingPath: String,
     destinationPath: String?,
     promise: Promise
   ) {
-    rxSingle {
+    val key = deviceId to recordingPath
+    var savedPath: String? = null
+    val job = downloadScope.launch(start = CoroutineStart.LAZY) {
       require(recordingPath.isNotBlank()) { "A recording path is required" }
       val destination = offlineRecordingDestination(reactContext.filesDir, destinationPath)
       fun emitProgress(stage: String, percent: Int? = null) {
@@ -328,11 +345,22 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
       }
       emitProgress("saving")
       saveOfflineRecording(destination, entry, recording)
-      destination.absolutePath
-    }.subscribe(
-      { promise.resolve(it) },
-      { rejectOfflineTransfer(promise, "DOWNLOAD_RECORDING_ERROR", it) }
-    )
+      savedPath = destination.absolutePath
+    }
+    if (activeDownloads.putIfAbsent(key, job) != null) {
+      job.cancel()
+      promise.reject("DOWNLOAD_IN_PROGRESS", "This recording is already downloading")
+      return
+    }
+    job.invokeOnCompletion { error ->
+      activeDownloads.remove(key, job)
+      when (error) {
+        null -> promise.resolve(savedPath)
+        is CancellationException -> promise.reject("DOWNLOAD_CANCELLED", "Offline recording download cancelled", error)
+        else -> rejectOfflineTransfer(promise, "DOWNLOAD_RECORDING_ERROR", error)
+      }
+    }
+    job.start()
   }
 
   private fun offlineRecordingReady(deviceId: String): Boolean =
@@ -347,7 +375,9 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     recording: PolarOfflineRecordingData
   ) = withContext(Dispatchers.IO) {
     try {
-      writeOfflineFile(destination) { writer -> writeOfflineRecording(writer, entry, recording) }
+      writeOfflineFile(destination, beforeCommit = { coroutineContext.ensureActive() }) { writer ->
+        writeOfflineRecording(writer, entry, recording)
+      }
     } catch (error: IOException) {
       throw OfflineRecordingFileError(destination, error)
     } catch (error: SecurityException) {
@@ -1302,6 +1332,7 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
 
   override fun invalidate() {
     sensorStreams.close()
+    downloadScope.cancel()
     super.invalidate()
   }
 
