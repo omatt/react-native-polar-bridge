@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet, Switch, Text, View } from 'react-native';
 import {
   disableSdkMode,
@@ -19,6 +19,7 @@ import { OfflineRecordingControls } from './OfflineRecordingControls';
 
 type Props = {
   deviceId: string;
+  initialBatteryLevel?: number;
   capabilities?: DeviceCapabilities;
   streamingTypes?: { hr: string[]; online: string[] };
   onDisconnect: () => void;
@@ -26,10 +27,28 @@ type Props = {
 
 export function ConnectedDeviceScreen({
   deviceId,
+  initialBatteryLevel,
   capabilities,
   streamingTypes,
   onDisconnect,
 }: Props) {
+  const [batteryLevel, setBatteryLevel] = useState(initialBatteryLevel);
+  const batteryAvailable = capabilities?.battery;
+  useEffect(() => {
+    if (!batteryAvailable) return;
+    let active = true;
+    void getBatteryLevel(deviceId)
+      .then(({ batteryLevel: level }) => {
+        if (active && level >= 0 && level <= 100) setBatteryLevel(level);
+      })
+      .catch((error) =>
+        console.warn('Could not read Polar battery level', error)
+      );
+    return () => {
+      active = false;
+    };
+  }, [batteryAvailable, deviceId]);
+
   const [showRecordings, setShowRecordings] = useState(false);
   const closeRecordings = useCallback(() => setShowRecordings(false), []);
   const streams = useSensorStreams(deviceId);
@@ -63,6 +82,12 @@ export function ConnectedDeviceScreen({
   return (
     <ExampleScreen>
       <Text style={styles.label}>Connected: {deviceId}</Text>
+      <Text style={styles.label}>
+        Battery:{' '}
+        {batteryLevel !== undefined && batteryLevel >= 0 && batteryLevel <= 100
+          ? `${batteryLevel}%`
+          : 'Unavailable'}
+      </Text>
       <ActionButton
         title="Disconnect"
         onPress={() => {
@@ -108,7 +133,15 @@ export function ConnectedDeviceScreen({
       {capabilities?.battery && (
         <ActionButton
           title="Get Battery Level"
-          onPress={() => log('Polar battery level', getBatteryLevel(deviceId))}
+          onPress={() =>
+            log(
+              'Polar battery level',
+              getBatteryLevel(deviceId).then((result) => {
+                setBatteryLevel(result.batteryLevel);
+                return result;
+              })
+            )
+          }
         />
       )}
       {capabilities?.charger && (

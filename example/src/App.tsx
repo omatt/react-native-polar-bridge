@@ -9,6 +9,7 @@ export default function App() {
       <ConnectedDeviceScreen
         key={device.connectedDeviceId}
         deviceId={device.connectedDeviceId}
+        initialBatteryLevel={device.batteryLevel}
         capabilities={device.capabilities}
         streamingTypes={device.streamingTypes}
         onDisconnect={device.disconnect}

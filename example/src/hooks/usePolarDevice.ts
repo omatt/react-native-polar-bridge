@@ -122,6 +122,7 @@ export function usePolarDevice() {
     null
   );
 
+  const [batteryLevel, setBatteryLevel] = useState<number>();
   const streamingTypes = useStreamingTypes(connectedDeviceId);
   const desiredDevice = useRef<string | null>(null);
   const connectionAttempt = useRef<object | null>(null);
@@ -136,6 +137,7 @@ export function usePolarDevice() {
       : undefined;
   const clearConnection = useCallback(() => {
     setConnectedDeviceId(null);
+    setBatteryLevel(undefined);
     setCapabilitySnapshot(undefined);
   }, []);
 
@@ -152,7 +154,7 @@ export function usePolarDevice() {
 
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
+        const connection = await Promise.race([
           connectToDevice(deviceId),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(
@@ -164,6 +166,7 @@ export function usePolarDevice() {
         if (connectionAttempt.current !== attempt) return;
         stopScan();
         setDevices([]);
+        setBatteryLevel(connection.batteryLevel);
         setConnectedDeviceId(deviceId);
         void setConnectedPolarDeviceId(deviceId);
       } catch (error) {
@@ -353,6 +356,7 @@ export function usePolarDevice() {
   return {
     devices,
     connectedDeviceId,
+    batteryLevel,
     capabilities,
     streamingTypes,
     isScanning,
