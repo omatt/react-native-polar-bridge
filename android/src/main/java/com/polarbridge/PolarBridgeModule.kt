@@ -307,15 +307,26 @@ class PolarBridgeModule(reactContext: ReactApplicationContext) :
     rxSingle {
       require(recordingPath.isNotBlank()) { "A recording path is required" }
       val destination = offlineRecordingDestination(reactContext.filesDir, destinationPath)
-      val (entry, recording) = retryOfflineTransfer({ offlineRecordingReady(deviceId) }) {
-        val entry = findOfflineRecording(listOfflineRecordings(deviceId), recordingPath)
-        entry to readOfflineRecording(deviceId, entry)
+      fun emitProgress(stage: String, percent: Int? = null) {
+        sendEvent("PolarOfflineDownloadProgress", Arguments.createMap().apply {
+          putString("deviceId", deviceId)
+          putString("recordingPath", recordingPath)
+          putString("stage", stage)
+          if (percent != null) putInt("percent", percent)
+        })
       }
-      sendEvent("PolarOfflineDownloadProgress", Arguments.createMap().apply {
-        putString("deviceId", deviceId)
-        putString("recordingPath", recordingPath)
-        putString("stage", "saving")
-      })
+
+      val (entry, recording) = retryOfflineTransfer({ offlineRecordingReady(deviceId) }) {
+        emitProgress("downloading")
+        val entry = findOfflineRecording(listOfflineRecordings(deviceId), recordingPath)
+        val recording = fileTransfers.run {
+          collectOfflineDownload(api.getOfflineRecordWithProgress(deviceId, entry, recordingKey)) { percent ->
+            emitProgress("downloading", percent)
+          }
+        }
+        entry to recording
+      }
+      emitProgress("saving")
       saveOfflineRecording(destination, entry, recording)
       destination.absolutePath
     }.subscribe(

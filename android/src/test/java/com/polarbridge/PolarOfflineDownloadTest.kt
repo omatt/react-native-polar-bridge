@@ -2,11 +2,16 @@ package com.polarbridge
 
 import com.polar.sdk.api.PolarBleApi.PolarDeviceDataType.HR
 import com.polar.sdk.api.errors.PolarDeviceDisconnected
+import com.polar.sdk.api.model.PolarHrData
+import com.polar.sdk.api.model.PolarOfflineRecordingData
 import com.polar.sdk.api.model.PolarOfflineRecordingEntry
+import com.polar.sdk.api.model.PolarOfflineRecordingResult.Complete
+import com.polar.sdk.api.model.PolarOfflineRecordingResult.Progress
 import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -16,6 +21,34 @@ import org.junit.rules.TemporaryFolder
 
 class PolarOfflineDownloadTest {
   @get:Rule val folder = TemporaryFolder()
+
+  @Test
+  fun reportsIncreasingDownloadProgressAndReturnsRecording() = runTest {
+    val recording = PolarOfflineRecordingData.HrOfflineRecording(
+      PolarHrData(emptyList()), LocalDateTime.of(2026, 1, 1, 0, 0)
+    )
+    val percentages = mutableListOf<Int>()
+    val updates = flowOf(
+      Progress(0, 0, 0),
+      Progress(0, 100, 0),
+      Progress(50, 100, 50),
+      Progress(50, 100, 50),
+      Progress(40, 100, 40),
+      Progress(100, 100, 100),
+      Complete(recording)
+    )
+
+    assertSame(recording, collectOfflineDownload(updates, percentages::add))
+    assertEquals(listOf(0, 50, 99), percentages)
+  }
+
+  @Test
+  fun rejectsProgressWithoutCompletedRecording() = runTest {
+    val result = runCatching {
+      collectOfflineDownload(flowOf(Progress(50, 100, 50))) { }
+    }
+    assertTrue(result.exceptionOrNull() is IOException)
+  }
 
   @Test
   fun selectsExactDevicePathAndRejectsMissingEntry() {

@@ -243,10 +243,6 @@ function OfflineRecordingsScreen({
     ]);
   };
 
-  if (opened) {
-    return <RecordingViewer download={opened} onClose={goBack} />;
-  }
-
   const rows = new Map<string, RecordingRow>();
   if (deviceId) {
     for (const polar of [...polarRecordings].sort(
@@ -267,6 +263,21 @@ function OfflineRecordingsScreen({
       polar: rows.get(key)?.polar,
       download,
     });
+  }
+
+  if (opened) {
+    const row = rows.get(recordingKey(opened.deviceId, opened.recordingPath));
+    const onDeleteFromPolar = row?.polar
+      ? () => confirmDelete(row, 'Polar')
+      : undefined;
+    return (
+      <RecordingViewer
+        download={opened}
+        onClose={goBack}
+        onDeleteFromPolar={onDeleteFromPolar}
+        busy={busy}
+      />
+    );
   }
 
   return (
@@ -440,9 +451,13 @@ async function readRecordingPage(download: Download, page: number) {
 function RecordingViewer({
   download,
   onClose,
+  onDeleteFromPolar,
+  busy,
 }: {
   download: Download;
   onClose: () => void;
+  onDeleteFromPolar?: () => void;
+  busy: boolean;
 }) {
   const [pages, setPages] = useState<string[]>([]);
   const [requestedPages, setRequestedPages] = useState(1);
@@ -486,6 +501,13 @@ function RecordingViewer({
       <Text style={[styles.recordingName, styles.viewerPath]}>
         {download.recordingPath}
       </Text>
+      {onDeleteFromPolar && (
+        <Button
+          title="Delete from Polar"
+          onPress={onDeleteFromPolar}
+          disabled={busy}
+        />
+      )}
       <FlatList
         data={pages}
         keyExtractor={(_, index) => String(index)}

@@ -2,7 +2,9 @@ package com.polarbridge
 
 import com.polar.androidcommunications.api.ble.exceptions.BleDisconnected
 import com.polar.sdk.api.errors.PolarDeviceDisconnected
+import com.polar.sdk.api.model.PolarOfflineRecordingData
 import com.polar.sdk.api.model.PolarOfflineRecordingEntry
+import com.polar.sdk.api.model.PolarOfflineRecordingResult
 import java.io.File
 import java.io.IOException
 import java.io.Writer
@@ -13,6 +15,8 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class OfflineRecordingNotFound(path: String) :
@@ -51,6 +55,24 @@ internal suspend fun <T> retryOfflineTransfer(
     if (reconnected != true) throw error
     return transfer()
   }
+}
+
+internal suspend fun collectOfflineDownload(
+  updates: Flow<PolarOfflineRecordingResult>,
+  onProgress: (Int) -> Unit
+): PolarOfflineRecordingData {
+  var lastPercent = -1
+  val result = updates.firstOrNull { update ->
+    if (update is PolarOfflineRecordingResult.Progress && update.totalBytes > 0) {
+      val percent = update.progressPercent.coerceIn(0, 99)
+      if (percent > lastPercent) {
+        lastPercent = percent
+        onProgress(percent)
+      }
+    }
+    update is PolarOfflineRecordingResult.Complete
+  } as? PolarOfflineRecordingResult.Complete
+  return result?.data ?: throw IOException("Offline recording download ended before completion")
 }
 
 internal fun offlineRecordingDestination(filesDir: File, path: String?): File {
