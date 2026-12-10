@@ -15,6 +15,12 @@ const offlineTypes = [
   ['PPI', OfflineRecordingFeature.OFFLINE_PPI],
 ] as const;
 
+export function offlineRecordingFeaturesFor(types: readonly string[]) {
+  return offlineTypes.flatMap(([type, feature]) =>
+    types.includes(type) ? [feature] : []
+  );
+}
+
 export async function getDeviceCapabilities(deviceId: string) {
   const ready = (name: string) =>
     isFeatureReady(deviceId, name).catch(() => false);
@@ -46,9 +52,7 @@ export async function getDeviceCapabilities(deviceId: string) {
     clock,
     deviceControl,
     offlineRecording: recordingTypes.length > 0,
-    offlineRecordingFeatures: offlineTypes.flatMap(([type, feature]) =>
-      recordingTypes.includes(type) ? [feature] : []
-    ),
+    offlineRecordingFeatures: offlineRecordingFeaturesFor(recordingTypes),
     sdkMode,
   };
 }

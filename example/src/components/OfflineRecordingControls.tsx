@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,7 +17,10 @@ import {
   startOfflineRecording,
   stopOfflineRecording,
 } from 'react-native-polar-bridge';
-import type { DeviceCapabilities } from '../utils/deviceCapabilities';
+import {
+  offlineRecordingFeaturesFor,
+  type DeviceCapabilities,
+} from '../utils/deviceCapabilities';
 import { confirmRecordingDeletion } from '../utils/confirmRecordingDeletion';
 import {
   BatchDownloadCancelled,
@@ -51,6 +54,8 @@ export function OfflineRecordingControls({
 }: Props) {
   const [showTriggerPicker, setShowTriggerPicker] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const [activeTypes, setActiveTypes] = useState<string[]>();
+  const [changingRecording, setChangingRecording] = useState(false);
   const batch = useRef<AbortController | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -66,39 +71,46 @@ export function OfflineRecordingControls({
   );
   const features = capabilities?.offlineRecordingFeatures ?? [];
   const canConfigure = features.length > 0;
-  if (!capabilities?.offlineRecording && !canConfigure) return null;
+  const supportsOffline =
+    capabilities?.offlineRecording === true || canConfigure;
 
-  const changeRecording = async (action: 'start' | 'stop') => {
+  const checkStatus = useCallback(async () => {
+    setCheckingStatus(true);
     try {
-      const command =
-        action === 'start' ? startOfflineRecording : stopOfflineRecording;
-      const result = await command(deviceId, features);
-      console.log(`Polar ${action} offline recording`, result.result);
+      setActiveTypes(await getOfflineRecordingStatus(deviceId));
+    } catch (error) {
+      setActiveTypes(undefined);
+      console.warn('Could not read Polar offline recording status', error);
+    } finally {
+      setCheckingStatus(false);
+    }
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (supportsOffline) void checkStatus();
+  }, [supportsOffline, checkStatus]);
+
+  if (!supportsOffline) return null;
+
+  const recording = (activeTypes?.length ?? 0) > 0;
+  const activeFeatures = offlineRecordingFeaturesFor(activeTypes ?? []);
+  const changeRecording = async () => {
+    if (!activeTypes || changingRecording || checkingStatus || downloading)
+      return;
+    const action = recording ? 'stop' : 'start';
+    const command = recording ? stopOfflineRecording : startOfflineRecording;
+    setChangingRecording(true);
+    try {
+      await command(deviceId, recording ? activeFeatures : features);
     } catch (error) {
       Alert.alert(
         `Could not ${action} offline recording`,
         (error as Error).message
       );
-    }
-  };
-
-  const checkStatus = async () => {
-    setCheckingStatus(true);
-    try {
-      const active = await getOfflineRecordingStatus(deviceId);
-      Alert.alert(
-        'Offline Recording Status',
-        active.length
-          ? `Recording in progress for ${active.join(', ')}.`
-          : 'No offline recording is in progress.'
-      );
-    } catch (error) {
-      Alert.alert(
-        'Could not check offline recording status',
-        (error as Error).message
-      );
     } finally {
-      setCheckingStatus(false);
+      // A command can succeed for some sensors and fail for others.
+      await checkStatus();
+      setChangingRecording(false);
     }
   };
 
@@ -154,29 +166,36 @@ export function OfflineRecordingControls({
 
   return (
     <>
-      {canConfigure && (
-        <>
-          <ActionButton
-            title="Start Offline Recording"
-            onPress={() => void changeRecording('start')}
-          />
-          <ActionButton
-            title="Stop Offline Recording"
-            onPress={() => void changeRecording('stop')}
-          />
-        </>
+      <Text accessibilityLiveRegion="polite" style={styles.recordingStatus}>
+        {checkingStatus
+          ? 'Checking offline recording status…'
+          : activeTypes === undefined
+            ? 'Offline recording status unavailable'
+            : recording
+              ? `Offline recording in progress: ${activeTypes.join(', ')}`
+              : 'No offline recording in progress'}
+      </Text>
+      {activeTypes !== undefined && (recording || canConfigure) && (
+        <ActionButton
+          title={
+            recording ? 'Stop Offline Recording' : 'Start Offline Recording'
+          }
+          disabled={
+            checkingStatus ||
+            changingRecording ||
+            downloading ||
+            (recording && activeFeatures.length === 0)
+          }
+          onPress={() => void changeRecording()}
+        />
       )}
+      <ActionButton
+        title="Refresh Offline Recording Status"
+        disabled={checkingStatus || changingRecording || downloading}
+        onPress={() => void checkStatus()}
+      />
       {capabilities?.offlineRecording && (
         <>
-          <ActionButton
-            title={
-              checkingStatus
-                ? 'Checking Recording Status…'
-                : 'Get Offline Recording Status'
-            }
-            disabled={checkingStatus}
-            onPress={() => void checkStatus()}
-          />
           <ActionButton
             title="Browse Offline Recordings"
             disabled={downloading}
@@ -299,6 +318,7 @@ function BulkDownloadProgress({
 }
 
 const styles = StyleSheet.create({
+  recordingStatus: { marginTop: 20, color: '#333', textAlign: 'center' },
   bulkProgress: { width: '70%', gap: 6, marginTop: 8 },
   label: { color: '#333', textAlign: 'center' },
   progressTrack: {
