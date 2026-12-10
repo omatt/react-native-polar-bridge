@@ -552,11 +552,13 @@ function RecordingViewer({
         {download.recordingPath}
       </Text>
       {onDeleteFromPolar && (
-        <Button
-          title="Delete from Polar"
-          onPress={onDeleteFromPolar}
-          disabled={busy}
-        />
+        <View style={styles.buttonDeleteFromPolar}>
+          <Button
+            title="Delete from Polar"
+            onPress={onDeleteFromPolar}
+            disabled={busy}
+          />
+        </View>
       )}
       <RecordingViewportGraph samples={visible} />
       <FlatList
@@ -639,4 +641,5 @@ const styles = StyleSheet.create({
   viewerPath: { marginHorizontal: 16 },
   recordingContent: { padding: 16 },
   json: { color: '#222', fontFamily: 'monospace' },
+  buttonDeleteFromPolar: {marginLeft: 16, marginRight: 16}
 });

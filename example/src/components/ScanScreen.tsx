@@ -36,13 +36,16 @@ export function ScanScreen({
               <Text>Not accepting connections</Text>
             )}
           </View>
-          <Button
-            title="Connect"
-            disabled={
-              isConnecting || device.isConnectable === false || !device.deviceId
-            }
-            onPress={() => onConnect(device.deviceId)}
-          />
+          <View
+            style={styles.buttonConnect}>
+            <Button
+              title="Connect"
+              disabled={
+                isConnecting || device.isConnectable === false || !device.deviceId
+              }
+              onPress={() => onConnect(device.deviceId)}
+            />
+          </View>
         </View>
       ))}
     </ExampleScreen>
@@ -54,10 +57,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    marginTop: 10,
     marginBottom: 10,
     padding: 10,
     borderWidth: 1,
     borderColor: '#ccc',
     borderRadius: 5,
   },
+  buttonConnect: {
+    marginLeft: 10,
+  }
 });
