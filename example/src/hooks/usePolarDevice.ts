@@ -296,7 +296,7 @@ export function usePolarDevice() {
 
     const onScanError = polarEmitter.addListener(
       emittedEventId.SCAN_DEVICE_ERROR,
-      (err) => {
+      (err: { message?: string }) => {
         scanning.current = false;
         setIsScanning(false);
         Alert.alert(

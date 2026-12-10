@@ -11,7 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import type { ViewToken } from 'react-native';
+import type { ComponentProps } from 'react';
 import RNFS from 'react-native-fs';
 import {
   deleteOfflineRecording,
@@ -340,7 +340,7 @@ function OfflineRecordingsScreen({
           </View>
         }
         ListEmptyComponent={
-          busy || listErrors.length ? null : (
+          busy || listErrors.length ? undefined : (
             <Text style={styles.text}>No offline recordings found.</Text>
           )
         }
@@ -529,8 +529,10 @@ function RecordingViewer({
   }, [download, loading, nextPage, pageCount, reader]);
 
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 1 }).current;
-  const onViewableItemsChanged = useRef(
-    ({ viewableItems }: { viewableItems: ViewToken<RecordingSample>[] }) => {
+  const onViewableItemsChanged = useRef<
+    NonNullable<ComponentProps<typeof FlatList<RecordingSample>>['onViewableItemsChanged']>
+  >(
+    ({ viewableItems }) => {
       setVisible(viewableItems.map(({ item }) => item));
     }
   ).current;
@@ -570,7 +572,7 @@ function RecordingViewer({
             <Text selectable style={styles.json}>
               {reader.header}
             </Text>
-          ) : null
+          ) : undefined
         }
         keyExtractor={(_, index) => String(index)}
         contentContainerStyle={styles.recordingContent}
@@ -584,7 +586,7 @@ function RecordingViewer({
         ListEmptyComponent={
           !hasMore && error === undefined ? (
             <Text style={styles.text}>This recording is empty.</Text>
-          ) : null
+          ) : undefined
         }
         ListFooterComponent={
           error !== undefined ? (
@@ -596,7 +598,7 @@ function RecordingViewer({
             </View>
           ) : loading ? (
             <ActivityIndicator accessibilityLabel="Loading recording" />
-          ) : null
+          ) : undefined
         }
       />
     </View>

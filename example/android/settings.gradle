@@ -1,6 +1,13 @@
-pluginManagement { includeBuild("../node_modules/@react-native/gradle-plugin") }
+pluginManagement {
+  def gradlePlugin = file("../node_modules/@react-native/gradle-plugin")
+  def includedPlugin = gradlePlugin.isDirectory() ? gradlePlugin : file("../../node_modules/@react-native/gradle-plugin")
+  includeBuild(includedPlugin.absolutePath)
+}
 plugins { id("com.facebook.react.settings") }
-extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand() }
+extensions.configure(com.facebook.react.ReactSettingsExtension) { ex ->
+  ex.autolinkLibrariesFromCommand()
+}
 rootProject.name = 'polarbridge.example'
 include ':app'
-includeBuild('../node_modules/@react-native/gradle-plugin')
+def gradlePlugin = file("../node_modules/@react-native/gradle-plugin")
+includeBuild((gradlePlugin.isDirectory() ? gradlePlugin : file("../../node_modules/@react-native/gradle-plugin")).absolutePath)

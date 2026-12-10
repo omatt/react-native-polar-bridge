@@ -1,18 +1,17 @@
 const path = require('path');
-const { getDefaultConfig } = require('@react-native/metro-config');
-const { getConfig } = require('react-native-builder-bob/metro-config');
+const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
 const pkg = require('../package.json');
 
 const root = path.resolve(__dirname, '..');
 
-/**
- * Metro configuration
- * https://facebook.github.io/metro/docs/configuration
- *
- * @type {import('metro-config').MetroConfig}
- */
-module.exports = getConfig(getDefaultConfig(__dirname), {
-  root,
-  pkg,
-  project: __dirname,
+module.exports = mergeConfig(getDefaultConfig(__dirname), {
+  watchFolders: [root],
+  resolver: {
+    resolveRequest(context, moduleName, platform) {
+      const target = moduleName === pkg.name
+        ? path.resolve(root, pkg.source)
+        : moduleName;
+      return context.resolveRequest(context, target, platform);
+    },
+  },
 });

@@ -1,8 +1,17 @@
 import PolarBridge from './NativePolarBridge';
 import { NativeEventEmitter, Platform } from 'react-native';
 
-// Migrated NativeEventEmitter, maintains TurboModule support for RCTEventEmitter pattern
-export const polarEmitter =
+// Keep the bridge's variadic listener API across React Native versions.
+type PolarEventEmitter = Omit<NativeEventEmitter, 'addListener'> & {
+  addListener<Args extends unknown[]>(
+    eventName: string,
+    listener: (...args: Args) => unknown,
+    context?: unknown
+  ): ReturnType<NativeEventEmitter['addListener']>;
+};
+
+export const polarEmitter = (
   Platform.OS === 'android'
     ? new NativeEventEmitter()
-    : new NativeEventEmitter(PolarBridge as any);
+    : new NativeEventEmitter(PolarBridge as any)
+) as PolarEventEmitter;
