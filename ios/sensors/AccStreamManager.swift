@@ -63,7 +63,9 @@ class AccStreamManager {
                     catch { NSLog("Polar recovery: stop previous Acc measurement: %@", error.localizedDescription) }
                 }
                 try Task.checkCancellation()
-                let settings = try await api.requestStreamSettings(deviceId, feature: .acc)
+                let settings = try await SensorSettings.requestPmdStreamSettings(
+                    api: api, identifier: deviceId, feature: .acc
+                )
                 try Task.checkCancellation()
                 let stream = api.startAccStreaming(deviceId, settings: settings)
 

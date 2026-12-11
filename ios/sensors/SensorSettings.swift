@@ -3,6 +3,27 @@ import PolarBleSdk
 
 class SensorSettings {
 
+    /// The SDK can report online streaming ready before PMD notifications are enabled.
+    static func requestPmdStreamSettings(
+        api: PolarBleApi,
+        identifier: String,
+        feature: PolarDeviceDataType
+    ) async throws -> PolarSensorSetting {
+        let maxRetries = 20
+        let retryDelayNanoseconds: UInt64 = 250_000_000
+        var retries = 0
+
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await api.requestStreamSettings(identifier, feature: feature)
+            } catch PolarErrors.notificationNotEnabled where retries < maxRetries {
+                retries += 1
+                try await Task.sleep(nanoseconds: retryDelayNanoseconds)
+            }
+        }
+    }
+
     static func requestStreamSettings(
         api: PolarBleApi?,
         identifier: String,
