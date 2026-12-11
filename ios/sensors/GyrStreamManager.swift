@@ -63,7 +63,9 @@ class GyrStreamManager {
                     catch { NSLog("Polar recovery: stop previous Gyr measurement: %@", error.localizedDescription) }
                 }
                 try Task.checkCancellation()
-                let settings = try await api.requestStreamSettings(deviceId, feature: .gyro)
+                let settings = try await SensorSettings.requestPmdStreamSettings(
+                    api: api, identifier: deviceId, feature: .gyro
+                )
                 try Task.checkCancellation()
                 let stream = api.startGyroStreaming(deviceId, settings: settings)
 

@@ -63,7 +63,9 @@ class PpgStreamManager {
                     catch { NSLog("Polar recovery: stop previous Ppg measurement: %@", error.localizedDescription) }
                 }
                 try Task.checkCancellation()
-                let settings = try await api.requestStreamSettings(deviceId, feature: .ppg)
+                let settings = try await SensorSettings.requestPmdStreamSettings(
+                    api: api, identifier: deviceId, feature: .ppg
+                )
                 try Task.checkCancellation()
                 let stream = api.startPpgStreaming(deviceId, settings: settings)
 
