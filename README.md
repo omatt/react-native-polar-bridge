@@ -2,11 +2,60 @@
 
 Testing Polar SDK on React Native
 
+## Compatibility
+
+This release supports only the **React Native New Architecture** on Android and
+iOS. It was built and tested with React Native 0.89.0. Enable the New
+Architecture in your app before installing this release. React Native 0.82
+and later enable it automatically.
+
 ## Installation
 
 ```sh
 npm install react-native-polar-bridge
 ```
+
+### Install from a local checkout
+
+Build a package tarball from your local source and install it in your app. This
+uses the same package layout as a published release and includes the compiled
+JavaScript, TypeScript declarations, and generated native code.
+
+1. From the root of your local `react-native-polar-bridge` checkout, use the
+   Node version in `.nvmrc`, then build and pack the library.
+
+   ```sh
+   nvm use
+   npm ci --ignore-scripts
+   npm pack
+   ```
+
+   `npm pack` runs the library build through its `prepare` script and prints
+   the name of the `.tgz` file it creates.
+
+2. From your app's root, install the tarball. Replace the example path with
+   the path and filename printed in the previous step.
+
+   ```sh
+   npm install /path/to/react-native-polar-bridge/react-native-polar-bridge-0.3.7-rc.2.tgz
+   ```
+
+   npm records a local `file:` dependency. Keep the tarball at the recorded
+   path. For a shared project, place it under the app directory and install it
+   using a relative path that teammates and CI can access.
+
+3. On iOS, install the pods. Then rebuild your native app for each platform you
+   use.
+
+   ```sh
+   (cd ios && pod install)
+   npm run ios
+   npm run android
+   ```
+
+After editing the bridge, run `npm pack` again. Give the new tarball a different filename before reinstalling it so the
+app's lockfile picks up the new artifact. Run CocoaPods again if you changed iOS
+native dependencies, and rebuild the app if you changed native code.
 
 ## Usage
 
