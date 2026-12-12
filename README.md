@@ -8,6 +8,43 @@ Testing Polar SDK on React Native
 npm install react-native-polar-bridge
 ```
 
+### Install from a local checkout
+
+You can build a tarball from your local `release-0.4.0` checkout and install it
+directly in your React Native app.
+
+1. From the bridge checkout root, use the Node version in `.nvmrc`, install the
+   build dependencies, and package the library.
+
+   ```sh
+   nvm use
+   npm install --ignore-scripts
+   npm pack
+   ```
+
+   `npm pack` runs the library's `prepare` script and includes the compiled
+   JavaScript, TypeScript declarations, and generated native code. The last
+   line of output gives the tarball filename.
+
+2. From your app's root, install the tarball. Replace the example path with
+   the actual path and filename.
+
+   ```sh
+   npm install "/path/to/react-native-polar-bridge/react-native-polar-bridge-0.3.7-rc.2.tgz"
+   ```
+
+   npm records a `file:` dependency in your app. Keep the tarball at the
+   recorded path. If teammates or CI need to install it, make the tarball
+   available at a shared path and reference it relative to the app root.
+
+3. For iOS apps that use CocoaPods, run `cd ios && pod install` from the app
+   root. Rebuild the app for Android or iOS using your normal build command
+   so React Native can link the bridge.
+
+After editing the bridge, run `npm pack` again and give the new tarball a
+different filename before installing it in the app. Rebuild the host app after
+native changes and rerun CocoaPods when iOS native dependencies change.
+
 ## Usage
 
 This React Native library uses the [polar-ble-sdk](https://github.com/polarofficial/polar-ble-sdk).
