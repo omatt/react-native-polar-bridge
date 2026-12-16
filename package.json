@@ -1,6 +1,6 @@
 {
   "name": "react-native-polar-bridge",
-  "version": "0.3.8-beta",
+  "version": "0.3.8",
   "description": "Polar SDK for React Native",
   "source": "./src/index.tsx",
   "main": "./lib/module/index.js",
@@ -36,8 +36,8 @@
     "example": "yarn workspace react-native-polar-bridge-example",
     "test": "jest",
     "test:android": "cd example/android && ./gradlew :react-native-polar-bridge:testDebugUnitTest --rerun --console=plain",
-    "test:ios": "swift test",
-    "test:all": "jest --runInBand && (cd example/android && ./gradlew :react-native-polar-bridge:testDebugUnitTest --rerun --console=plain) && swift test",
+    "test:ios": "sh scripts/test-ios.sh",
+    "test:all": "jest --runInBand && (cd example/android && ./gradlew :react-native-polar-bridge:testDebugUnitTest --rerun --console=plain) && npm run test:ios",
     "typecheck": "tsc",
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
     "clean": "del-cli android/build example/android/build example/android/app/build example/ios/build lib",
