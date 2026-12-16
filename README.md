@@ -8,42 +8,94 @@ Testing Polar SDK on React Native
 npm install react-native-polar-bridge
 ```
 
-### Install from a local checkout
+### Install from a local Git checkout
 
-You can build a tarball from your local `release-0.4.0` checkout and install it
-directly in your React Native app.
+The commands below assume your React Native app and the bridge checkout are
+sibling directories. From the bridge checkout root, install its build
+dependencies using the Node version in `.nvmrc`.
 
-1. From the bridge checkout root, use the Node version in `.nvmrc`, install the
-   build dependencies, and package the library.
+```sh
+nvm use
+npm install --ignore-scripts
+```
 
-   ```sh
-   nvm use
-   npm install --ignore-scripts
-   npm pack
-   ```
+#### Install a `.tgz` package
 
-   `npm pack` runs the library's `prepare` script and includes the compiled
-   JavaScript, TypeScript declarations, and generated native code. The last
-   line of output gives the tarball filename.
+From the bridge checkout root, build and pack the library.
 
-2. From your app's root, install the tarball. Replace the example path with
-   the actual path and filename.
+```sh
+npm pack
+```
 
-   ```sh
-   npm install "/path/to/react-native-polar-bridge/react-native-polar-bridge-0.3.7-rc.2.tgz"
-   ```
+This runs `prepare` and packages the compiled JavaScript, TypeScript
+declarations, and generated native code. Use the filename printed by
+`npm pack` in the following command, run from your app root.
 
-   npm records a `file:` dependency in your app. Keep the tarball at the
-   recorded path. If teammates or CI need to install it, make the tarball
-   available at a shared path and reference it relative to the app root.
+```sh
+npm install "../react-native-polar-bridge/react-native-polar-bridge-<version>.tgz"
+```
 
-3. For iOS apps that use CocoaPods, run `cd ios && pod install` from the app
-   root. Rebuild the app for Android or iOS using your normal build command
-   so React Native can link the bridge.
+npm records the tarball as a `file:` dependency. Keep the tarball at the
+recorded path for subsequent installation. After changing the bridge, pack it
+again and install the new tarball. Give it a new filename if the version in
+`package.json` is unchanged.
 
-After editing the bridge, run `npm pack` again and give the new tarball a
-different filename before installing it in the app. Rebuild the host app after
-native changes and rerun CocoaPods when iOS native dependencies change.
+#### Link to the checkout directory
+
+From the bridge checkout root, build the package entry points and native
+codegen artifacts.
+
+```sh
+npm run prepare
+```
+
+From your app root, add the checkout directory as a local dependency.
+
+```sh
+npm install "file:../react-native-polar-bridge" --install-links=false
+```
+
+This adds `"react-native-polar-bridge": "file:../react-native-polar-bridge"`
+to your app's dependencies and symlinks the sibling checkout into
+`node_modules`. Keep the checkout at that relative path on any machine that
+installs the app. [npm local directory installation](https://docs.npmjs.com/cli/v11/commands/npm-install/#description)
+
+If the checkout is outside Metro's project root, add it to `watchFolders`.
+In a standard app with its own `node_modules`, merge the following into your
+existing `metro.config.js`. The resolver routes React and React Native imports
+to the app's copies so that the linked library shares the app's runtime.
+
+```js
+const path = require('node:path');
+const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
+
+const bridgeRoot = path.resolve(__dirname, '../react-native-polar-bridge');
+
+module.exports = mergeConfig(getDefaultConfig(__dirname), {
+  watchFolders: [bridgeRoot],
+  resolver: {
+    resolveRequest(context, moduleName, platform) {
+      if (/^(react|react-native)(\/|$)/.test(moduleName)) {
+        const appModule = path.join(__dirname, 'node_modules', moduleName);
+        return context.resolveRequest(context, appModule, platform);
+      }
+      return context.resolveRequest(context, moduleName, platform);
+    },
+  },
+});
+```
+
+[Metro configuration reference](https://metrobundler.dev/docs/configuration/#watchfolders)
+
+After editing the linked bridge, run `npm run prepare` again from the checkout
+to update the generated artifacts. Restart Metro after changing its configuration.
+
+#### Link the native bridge
+
+After either installation, run `(cd ios && pod install)` from the app root
+if it uses CocoaPods. Rebuild the app for Android or iOS so React Native can
+link the bridge. Rebuild again after native changes and rerun CocoaPods when
+iOS native dependencies change.
 
 ## Usage
 
